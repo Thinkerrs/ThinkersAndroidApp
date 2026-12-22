@@ -1,0 +1,213 @@
+import {authenticatedRequest} from './config';
+
+export type RemotePost = {
+  _id?: string;
+  user_id?: string;
+  post_id?: string;
+  title?: string;
+  content?: string;
+  text?: string;
+  type?: string;
+  contentType?: string;
+  fullName?: string;
+  username?: string;
+  role?: string;
+  user_role?: string;
+  createdAt?: string;
+  updated_at?: string;
+  CreatedTimeStamp?: string;
+  user?: {_id?: string; fullName?: string; username?: string; role?: string; user_role?: string; profilePicture?: string | null};
+  profilePicture?: string | null;
+  numSalute?: number;
+  numSpread?: number;
+  numSaved?: number;
+  numCompliments?: number;
+  isSaluted?: boolean;
+  isSaved?: boolean;
+  isHated?: boolean;
+  isSpread?: boolean;
+  numHate?: number;
+  numTags?: number;
+  tags?: unknown[];
+  actions?: Array<{user_id?: string; action?: string}>;
+  visibility?: string;
+  original_user?: {original_user?: {post_id?: string; user_id?: string; username?: string; fullName?: string; user_role?: string}};
+  metadata?: {media?: {filename?: string; mimetype?: string; originalname?: string}};
+  created_at?: string;
+};
+
+export type Notification = {
+  _id?: string;
+  title?: string;
+  message?: string;
+  created_at?: string;
+  isRead?: boolean;
+  actorDetail?: {fullName?: string; role?: string};
+};
+
+export type Message = {
+  _id?: string;
+  sender: string;
+  receiver: string;
+  text: string;
+  timestamp?: string;
+  isRead?: boolean;
+};
+
+export async function getPosts(token: string, userId: string, filters: {type?: string; contentType?: string; fromPage?: string; page?: number; ownerId?: string} = {}) {
+  const params = new URLSearchParams({user_id_actions: userId, page: String(filters.page || 1), limit: '10'});
+  if (filters.ownerId) params.set('user_id', filters.ownerId);
+  if (filters.type) params.set('type', filters.type);
+  if (filters.contentType) params.set('contentType', filters.contentType);
+  if (filters.fromPage) params.set('fromPage', filters.fromPage);
+  return authenticatedRequest<{status: string; posts: RemotePost[]; pagination?: {page: number; limit: number; total?: number; hasNextPage?: boolean}}>(`/api/post?${params.toString()}`, token);
+}
+
+export async function getFilteredPosts(token: string, userId: string, selected: string, activeTab?: string) {
+  const params = new URLSearchParams({user_id_actions: userId, selected, page: '1', limit: '20'});
+  if (activeTab) params.set('activeTab', activeTab);
+  return authenticatedRequest<{status: string; posts: RemotePost[]}>(`/api/post/search?${params.toString()}`, token);
+}
+
+export async function getFeed(token: string, userId: string, page = 1) {
+  return getPosts(token, userId, {page});
+}
+
+export async function getActionUsers(token: string, postId: string, action: 'salute' | 'hate' | 'spread' | 'saved') {
+  return authenticatedRequest<{status: string; users: Array<{user_id: string; username?: string; fullName?: string; role?: string; user_role?: string; profilePicture?: string | null}>; pagination?: {hasNextPage?: boolean}}>(`/api/post/action-users?post_id=${encodeURIComponent(postId)}&action=${action}&page=1&limit=20`, token);
+}
+
+export async function searchUsers(token: string, query: string, role = 'all') {
+  const params = new URLSearchParams({queryString: query, selectedRole: role, page: '1', limit: '20'});
+  return authenticatedRequest<{users: Array<{user_id: string; username: string; fullName: string; user_role: string}>}>(`/api/user/search?${params.toString()}`, token);
+}
+
+export async function getNotifications(token: string, userId: string) {
+  return authenticatedRequest<{data: Notification[]; count: number}>(`/api/notifications?user_id=${encodeURIComponent(userId)}&page=1&limit=20`, token);
+}
+
+export async function getProfile(token: string, userId: string) {
+  return authenticatedRequest<{status: string; profile?: Record<string, unknown>; data?: Record<string, unknown>}>(`/api/profile?user_id=${encodeURIComponent(userId)}&tab=Personal`, token);
+}
+
+export async function getProfileTab(token: string, userId: string, tab: string) {
+  return authenticatedRequest<{status: string; tab: string; data?: Record<string, unknown>}>('/api/profile', token, {method: 'POST', body: JSON.stringify({user_id: userId, tab})});
+}
+
+export async function updateProfile(token: string, userId: string, tab: string, data: Record<string, unknown>) {
+  return authenticatedRequest<{status: string; data?: Record<string, unknown>; message?: string}>('/api/profile', token, {method: 'PATCH', body: JSON.stringify({user_id: userId, tab, data})});
+}
+
+export async function getPostComments(token: string, postId: string) {
+  return authenticatedRequest<{status?: string; compliments?: Array<{_id?: string; reply?: string; user?: {fullName?: string; username?: string}; createdAt?: string}>}>(`/api/post/compliments?post_id=${encodeURIComponent(postId)}&page=1&limit=20`, token);
+}
+
+export async function toggleFollow(token: string, userId: string, targetUserId: string) {
+  return authenticatedRequest<{status: string; isFollowing?: boolean; message?: string}>('/api/follow', token, {method: 'POST', body: JSON.stringify({user_id: userId, target_user_id: targetUserId})});
+}
+
+export async function getFollowStatus(token: string, userId: string, targetUserId: string) {
+  return authenticatedRequest<{status: string; isFollowing: boolean}>(`/api/follow/isFollowing?user_id=${encodeURIComponent(userId)}&target_user_id=${encodeURIComponent(targetUserId)}`, token);
+}
+
+export async function getProfilePosts(token: string, viewerId: string, ownerId: string, type?: string, contentType?: string) {
+  return getPosts(token, viewerId, {ownerId, fromPage: type === 'Blog' ? 'profileBlogs' : contentType ? `profile${contentType}` : 'profilePosts', type, contentType});
+}
+
+export async function getSavedPosts(token: string, viewerId: string, ownerId: string) {
+  return authenticatedRequest<{status: string; posts: RemotePost[]}>(`/api/post/saved?user_id=${encodeURIComponent(ownerId)}&user_id_actions=${encodeURIComponent(viewerId)}&page=1&limit=20`, token);
+}
+
+export async function addPostComment(token: string, userId: string, postId: string, reply: string) {
+  return authenticatedRequest<{status: string; message?: string}>('/api/post/compliment', token, {method: 'POST', body: JSON.stringify({user_id: userId, post_id: postId, reply})});
+}
+
+export async function getUserDetail(token: string, userId: string, currentUserId = userId) {
+  return authenticatedRequest<{status?: string; user?: RemotePost & {user_id?: string; fullName?: string; username?: string; user_role?: string; country?: string}; profile?: Record<string, unknown>}>(`/api/userdetail?user_id=${encodeURIComponent(userId)}&current_user_id=${encodeURIComponent(currentUserId)}`, token);
+}
+
+export async function toggleSalute(token: string, userId: string, postId: string, action: 'salute' | 'hate' = 'salute') {
+  return authenticatedRequest<{status: string; message?: string}>('/api/post/salute', token, {method: 'POST', body: JSON.stringify({user_id: userId, post_id: postId, action})});
+}
+
+export async function toggleSave(token: string, userId: string, postId: string) {
+  return authenticatedRequest<{status: string; message?: string}>('/api/post/save', token, {method: 'POST', body: JSON.stringify({user_id: userId, post_id: postId})});
+}
+
+export async function toggleSpread(token: string, postId: string) {
+  return authenticatedRequest<{status: string; message?: string; spread?: boolean; numSpread?: number; insertedId?: string}>('/api/post/spread', token, {method: 'POST', body: JSON.stringify({post_id: postId})});
+}
+
+export async function reportPost(token: string, postId: string, reason = 'Other', description = '') {
+  return authenticatedRequest<{status: string; message?: string}>('/api/post/report', token, {method: 'POST', body: JSON.stringify({post_id: postId, reason, description})});
+}
+
+export async function deletePost(token: string, postId: string) {
+  return authenticatedRequest<{status: string; message?: string}>('/api/post/delete', token, {method: 'DELETE', body: JSON.stringify({post_id: postId})});
+}
+
+export async function updatePostVisibility(token: string, postId: string, visibility: 'Public' | 'Friends/Followers' | 'Lock') {
+  return authenticatedRequest<{status: string; message?: string}>('/api/post/update', token, {method: 'PATCH', body: JSON.stringify({post_id: postId, visibility})});
+}
+
+export async function tagPost(token: string, postId: string, taggedUserId: string, taggedByUserId: string) {
+  return authenticatedRequest<{status: string; message?: string}>('/api/post/tag', token, {method: 'POST', body: JSON.stringify({post_id: postId, tagged_user_id: taggedUserId, tagged_by_user_id: taggedByUserId})});
+}
+
+export async function getRelationIds(token: string, userId: string, relation: 'friends' | 'following' | 'followers') {
+  const response = await authenticatedRequest<Record<string, any>>(`/api/follow/${relation}?user_id=${encodeURIComponent(userId)}`, token);
+  if (relation === 'following') return (response.followings || []).map((item: any) => String(item.target_user_id?._id || item.target_user_id));
+  if (relation === 'followers') return (response.followers || []).map((item: any) => String(item.user_id?._id || item.user_id));
+  return (response.friends || []).map((item: any) => String(item?._id || item));
+}
+
+export async function getStats(token: string, userId: string) {
+  return authenticatedRequest<{status: string; counts: Record<string, number>}>(`/api/user/stats?user_id=${encodeURIComponent(userId)}`, token);
+}
+
+export async function getPrivacy(token: string, userId: string) {
+  return authenticatedRequest<{status: string; settings?: Record<string, unknown>}>(`/api/settings/privacy/${encodeURIComponent(userId)}`, token);
+}
+
+export async function getMessages(token: string, userId: string, otherUserId: string) {
+  return authenticatedRequest<{messages: Message[]}>(`/api/user/messages?user1=${encodeURIComponent(userId)}&user2=${encodeURIComponent(otherUserId)}&page=1&limit=50`, token);
+}
+
+export async function getMessageContacts(token: string) {
+  return authenticatedRequest<{contacts: Array<{id: string; username: string; fullName: string; isOnline: boolean; unreadCount: number}>}>('/api/user/message-contacts?page=1&limit=20', token);
+}
+
+export async function sendMessage(token: string, sender: string, receiver: string, text: string) {
+  return authenticatedRequest<{status: string; message?: string}>('/api/user/messages', token, {
+    method: 'POST',
+    body: JSON.stringify({sender, receiver, text}),
+  });
+}
+
+export async function createPost(token: string, userId: string, content: string, title = '') {
+  return authenticatedRequest<{status: string; post?: RemotePost}>('/api/post', token, {
+    method: 'POST',
+    body: JSON.stringify({user_id: userId, title, content, type: 'Post', visibility: 'Public'}),
+  });
+}
+
+export async function uploadProfileImage(token: string, asset: {uri: string; name: string; type: string}) {
+  const body = new FormData();
+  body.append('profileImage', asset as unknown as Blob);
+  return authenticatedRequest<{status: string; profilePicture?: string}>('/api/upload-profile-pic', token, {
+    method: 'POST',
+    body,
+    headers: {},
+  });
+}
+
+export async function uploadProfileAsset(token: string, asset: {uri: string; name: string; type: string}, category: string) {
+  const body = new FormData();
+  body.append('asset', asset as unknown as Blob);
+  body.append('category', category);
+  return authenticatedRequest<{status: string; filename?: string}>('/api/profile/upload-asset', token, {
+    method: 'POST',
+    body,
+    headers: {},
+  });
+}
