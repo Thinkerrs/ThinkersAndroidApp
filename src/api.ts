@@ -91,7 +91,7 @@ export async function getProfile(token: string, userId: string) {
 }
 
 export async function getProfileTab(token: string, userId: string, tab: string) {
-  return authenticatedRequest<{status: string; tab: string; data?: Record<string, unknown>}>('/api/profile', token, {method: 'POST', body: JSON.stringify({user_id: userId, tab})});
+  return authenticatedRequest<{status: string; tab: string; isOwner?: boolean; data?: Record<string, unknown>}>('/api/profile', token, {method: 'POST', body: JSON.stringify({user_id: userId, tab})});
 }
 
 export async function updateProfile(token: string, userId: string, tab: string, data: Record<string, unknown>) {
