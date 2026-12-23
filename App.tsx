@@ -1,6 +1,8 @@
-import React, {useCallback, useEffect, useState} from 'react';
+import React, { useCallback, useEffect, useState, useRef } from 'react';
 import {
   Alert,
+  BackHandler,
+  RefreshControl,
   ActivityIndicator,
   KeyboardAvoidingView,
   Image,
@@ -14,116 +16,267 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import {SafeAreaProvider, SafeAreaView, useSafeAreaInsets} from 'react-native-safe-area-context';
+import {
+  SafeAreaProvider,
+  SafeAreaView,
+  useSafeAreaInsets,
+} from 'react-native-safe-area-context';
 import Video from 'react-native-video';
-import {launchImageLibrary} from 'react-native-image-picker';
+import { launchImageLibrary } from 'react-native-image-picker';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import {colors, roleCopy, Role} from './src/theme';
-import {FeedTab, Screen} from './src/types';
-import {ApiError, Session, login, logout, restoreSession} from './src/auth';
-import {getFeed, getPosts, getRelationIds, getSavedPosts, getActionUsers, RemotePost, searchUsers, getNotifications, getStats, getPrivacy, getUserDetail, getProfile, getProfileTab, uploadProfileImage, getPostComments, addPostComment, toggleSalute, toggleSave, toggleSpread, toggleFollow, getFollowStatus, createPost, reportPost, tagPost} from './src/api';
-import {mediaUrl} from './src/config';
-import {OwnerActions, PostSession, usePostList} from './src/PostManagement';
-import {useProfileEditor} from './src/useProfileEditor';
-import {useMessageThreads} from './src/useMessageThreads';
-import {connectThinkerSocket} from './src/socket';
+import { colors, roleCopy, Role } from './src/theme';
+import { FeedTab, Screen } from './src/types';
+import { Session, login } from './src/auth';
+import {
+  getFeed,
+  getPosts,
+  getRelationIds,
+  getSavedPosts,
+  getActionUsers,
+  RemotePost,
+  searchUsers,
+  getNotifications,
+  getStats,
+  getPrivacy,
+  getUserDetail,
+  getProfileTab,
+  uploadProfileImage,
+  getPostComments,
+  addPostComment,
+  toggleSalute,
+  toggleSave,
+  toggleSpread,
+  toggleFollow,
+  getFollowStatus,
+  createPost,
+  reportPost,
+  tagPost,
+} from './src/api';
+import { ApiError, mediaUrl } from './src/config';
+import {
+  OwnerActions,
+  PostSession,
+  usePostList,
+  useVisiblePosts,
+} from './src/PostManagement';
+import { useProfileEditor } from './src/useProfileEditor';
+import { useMessageThreads } from './src/useMessageThreads';
+import { useAccount } from './src/useAccount';
+import {
+  useNavigation,
+  RouteProvider,
+  RouteScroll,
+  useExitGuard,
+  useRouteState,
+} from './src/navigation';
+import {
+  useResource,
+  RequestState,
+  problemFor,
+  Problem,
+} from './src/RequestState';
 
 type AuthMode = 'login' | 'register';
 
 const roles: Role[] = ['Socializer', 'Researcher', 'Investor'];
 
-type CardPost = {postId?: string; ownerId?: string; displayOwnerId?: string; name: string; role: Role; time: string; text: string; type: 'Text' | 'Video' | 'Blog'; postLabel: string; contentType?: string; mediaFilename?: string; profilePicture?: string | null; visibility?: string; originalOwnerId?: string; originalName?: string; originalRole?: Role; originalProfilePicture?: string | null; salutes: number; hates: number; compliments: number; spreads: number; saves: number; tags: number; saluted: boolean; hated: boolean; spread: boolean; saved: boolean};
+type CardPost = {
+  postId?: string;
+  ownerId?: string;
+  displayOwnerId?: string;
+  name: string;
+  role: Role;
+  time: string;
+  text: string;
+  type: 'Text' | 'Video' | 'Blog';
+  postLabel: string;
+  contentType?: string;
+  mediaFilename?: string;
+  profilePicture?: string | null;
+  visibility?: string;
+  originalOwnerId?: string;
+  originalName?: string;
+  originalRole?: Role;
+  originalProfilePicture?: string | null;
+  salutes: number;
+  hates: number;
+  compliments: number;
+  spreads: number;
+  saves: number;
+  tags: number;
+  saluted: boolean;
+  hated: boolean;
+  spread: boolean;
+  saved: boolean;
+};
 
-const menuItems: Array<{screen: Screen; label: string; icon: string}> = [
-  {screen: 'home', label: 'Home', icon: '⌂'},
-  {screen: 'search', label: 'Search', icon: '⌕'},
-  {screen: 'blog', label: 'Blog Articles', icon: '▤'},
-  {screen: 'video', label: 'Thinkers Video', icon: '▶'},
-  {screen: 'media', label: 'Photos / Audio', icon: '◉'},
-  {screen: 'messages', label: 'Messages', icon: '✉'},
-  {screen: 'notifications', label: 'Notifications', icon: '♧'},
-  {screen: 'profile', label: 'Profile', icon: '◯'},
-  {screen: 'settings', label: 'Settings', icon: '⚙'},
-  {screen: 'help', label: 'Help', icon: '?'},
+const menuItems: Array<{ screen: Screen; label: string; icon: string }> = [
+  { screen: 'home', label: 'Home', icon: '⌂' },
+  { screen: 'search', label: 'Search', icon: '⌕' },
+  { screen: 'blog', label: 'Blog Articles', icon: '▤' },
+  { screen: 'video', label: 'Thinkers Video', icon: '▶' },
+  { screen: 'media', label: 'Photos / Audio', icon: '◉' },
+  { screen: 'messages', label: 'Messages', icon: '✉' },
+  { screen: 'notifications', label: 'Notifications', icon: '♧' },
+  { screen: 'profile', label: 'Profile', icon: '◯' },
+  { screen: 'settings', label: 'Settings', icon: '⚙' },
+  { screen: 'help', label: 'Help', icon: '?' },
 ];
 
 function AppContent() {
+  const { account, retry, signOut, signedIn, checkFailed } = useAccount();
   const [authMode, setAuthMode] = useState<AuthMode>('login');
   const [selectedRole, setSelectedRole] = useState<Role>('Socializer');
-  const [screen, setScreen] = useState<Screen>('home');
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [session, setSession] = useState<Session | null>(null);
-  const [sessionLoading, setSessionLoading] = useState(true);
-  const [profileUserId, setProfileUserId] = useState<string | undefined>();
-  const [profilePostsUserId, setProfilePostsUserId] = useState<string | undefined>();
-  const [profileCollection, setProfileCollection] = useState('Posts');
-  const navigate = (next: Screen) => { if (next === 'profile') setProfileUserId(undefined); setScreen(next); };
-
   useEffect(() => {
-    restoreSession()
-      .then(restored => {
-        setSession(restored);
-        if (restored) setSelectedRole(restored.role);
-        if (restored) getUserDetail(restored.token, restored.userId).then(detail => {
-          const picture = detail.user?.profilePicture;
-          if (picture) setSession(current => current ? {...current, profilePicture: picture} : current);
-        }).catch(() => undefined);
-      })
-      .finally(() => setSessionLoading(false));
-  }, []);
-
-  useEffect(() => {
-    if (!session) return undefined;
-    const socket = connectThinkerSocket(session.token, session.userId);
-    socket.on('connect_error', () => undefined);
-    return () => { socket.disconnect(); };
-  }, [session]);
-
-  if (sessionLoading) return <LoadingScreen />;
-
-  if (!session) {
+    if (authMode !== 'register') return;
+    const listener = BackHandler.addEventListener('hardwareBackPress', () => {
+      setAuthMode('login');
+      return true;
+    });
+    return () => listener.remove();
+  }, [authMode]);
+  if (account.kind === 'pending') return <LoadingScreen />;
+  if (account.kind === 'blocked') {
+    const message = {
+      offline: 'Unable to connect. Check your internet connection and retry.',
+      unavailable: 'We couldn’t verify your session. Please try again.',
+      device:
+        'Unable to access protected storage. Unlock your device and retry.',
+      clear: 'Unable to clear your saved login. Unlock your device and retry.',
+    }[account.reason];
+    return (
+      <SafeAreaView style={styles.safeArea}>
+        <View style={styles.loadingScreen}>
+          <Text style={styles.brand}>ThinkerSocial</Text>
+          <Text accessibilityRole="alert" style={styles.mutedText}>
+            {message}
+          </Text>
+          <Pressable
+            style={styles.primaryButton}
+            onPress={retry}
+            accessibilityRole="button"
+          >
+            <Text style={styles.primaryButtonText}>Retry</Text>
+          </Pressable>
+          {account.reason !== 'clear' && (
+            <Pressable
+              style={styles.secondaryButton}
+              onPress={signOut}
+              accessibilityRole="button"
+            >
+              <Text style={styles.secondaryButtonText}>Sign out</Text>
+            </Pressable>
+          )}
+        </View>
+      </SafeAreaView>
+    );
+  }
+  if (account.kind === 'login')
     return (
       <AuthScreen
+        expired={account.expired}
         mode={authMode}
         role={selectedRole}
         setMode={setAuthMode}
         setRole={setSelectedRole}
-        onComplete={(nextSession) => {
-          setSession(nextSession);
-          setSelectedRole(nextSession.role);
-          setProfileUserId(undefined);
-          setScreen('home');
-        }}
+        onComplete={signedIn}
       />
     );
-  }
+  return (
+    <SignedIn
+      key={account.session.userId}
+      session={account.session}
+      signOut={signOut}
+      checkFailed={checkFailed}
+      retry={retry}
+    />
+  );
+}
 
+function SignedIn({
+  session,
+  signOut,
+  checkFailed,
+  retry,
+}: {
+  session: Session;
+  signOut: () => void;
+  checkFailed: boolean;
+  retry: () => void;
+}) {
+  const { current, navigate, back, pop, canGoBack, drawerOpen, setDrawerOpen } =
+    useNavigation();
+  const { screen, userId, section } = current;
+  const [picture, setPicture] = useState(session.profilePicture);
+  const [feedVersion, setFeedVersion] = useState(0);
+  useEffect(() => {
+    let live = true;
+    getUserDetail(session.token, session.userId)
+      .then(result => {
+        if (live && result.user?.profilePicture)
+          setPicture(result.user.profilePicture);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [session]);
   return (
     <SafeAreaView style={styles.safeArea}>
       <View style={styles.appRoot}>
-        <Header role={session.role} onMenu={() => setDrawerOpen(true)} onSearch={() => navigate('search')} onNotifications={() => navigate('notifications')} />
+        <Header
+          role={session.role}
+          onBack={canGoBack ? back : undefined}
+          onMenu={() => setDrawerOpen(true)}
+          onSearch={() => navigate('search')}
+          onNotifications={() => navigate('notifications')}
+        />
+        {checkFailed && (
+          <Pressable
+            accessibilityRole="button"
+            onPress={retry}
+            style={styles.infoBox}
+          >
+            <Text style={styles.infoText}>
+              Session check unavailable. Tap to retry.
+            </Text>
+          </Pressable>
+        )}
         <View style={styles.content}>
-          <PostSession key={session.userId}>
-            <MainScreen screen={screen} role={session.role} username={session.username} session={session} profileUserId={profileUserId} profilePostsUserId={profilePostsUserId} profileCollection={profileCollection} onNavigate={navigate} onOpenProfile={(id) => { setProfileUserId(id); setScreen('profile'); }} onOpenProfilePosts={(id) => { setProfilePostsUserId(id); setScreen('profilePosts'); }} onOpenProfileCollection={(id, section) => { setProfilePostsUserId(id); setProfileCollection(section); setScreen('profileCollection'); }} />
+          <PostSession>
+            <RouteProvider key={current.id} value={current}>
+              <MainScreen
+                screen={screen}
+                role={session.role}
+                username={session.username}
+                session={{ ...session, profilePicture: picture }}
+                profileUserId={userId}
+                profilePostsUserId={userId}
+                profileCollection={section}
+                feedVersion={feedVersion}
+                onPublish={() => setFeedVersion(n => n + 1)}
+                onDone={pop}
+                onNavigate={navigate}
+                onOpenProfile={id =>
+                  navigate('profile', id === session.userId ? undefined : id)
+                }
+                onOpenProfilePosts={id => navigate('profilePosts', id)}
+                onOpenProfileCollection={(id, label) =>
+                  navigate('profileCollection', id, label)
+                }
+              />
+            </RouteProvider>
           </PostSession>
         </View>
         <BottomNav screen={screen} onNavigate={navigate} />
         {drawerOpen && (
           <Drawer
             role={session.role}
-            profilePicture={session.profilePicture}
+            profilePicture={picture}
             selected={screen}
             onClose={() => setDrawerOpen(false)}
-            onNavigate={(next) => {
-              setDrawerOpen(false);
-              navigate(next);
-            }}
-            onLogout={async () => {
-              setDrawerOpen(false);
-              await logout(session);
-              setSession(null);
-              setAuthMode('login');
-            }}
+            onNavigate={navigate}
+            onLogout={signOut}
           />
         )}
       </View>
@@ -135,16 +288,38 @@ function LoadingScreen() {
   return (
     <SafeAreaView style={styles.safeArea}>
       <View style={styles.loadingScreen}>
-        <Image source={require('./assets/ThinkersLogo.jpg')} style={styles.logoImage} resizeMode="contain" accessibilityLabel="Thinkers logo" />
+        <Image
+          source={require('./assets/ThinkersLogo.jpg')}
+          style={styles.logoImage}
+          resizeMode="contain"
+          accessibilityLabel="Thinkers logo"
+        />
         <Text style={styles.brand}>ThinkerSocial</Text>
-        <ActivityIndicator color={colors.primary} style={styles.loadingIndicator} />
+        <ActivityIndicator
+          color={colors.primary}
+          style={styles.loadingIndicator}
+        />
         <Text style={styles.mutedText}>Restoring your secure session…</Text>
       </View>
     </SafeAreaView>
   );
 }
 
-function AuthScreen({mode, role, setMode, setRole, onComplete}: {mode: AuthMode; role: Role; setMode: (mode: AuthMode) => void; setRole: (role: Role) => void; onComplete: (session: Session) => void}) {
+function AuthScreen({
+  expired,
+  mode,
+  role,
+  setMode,
+  setRole,
+  onComplete,
+}: {
+  expired?: boolean;
+  mode: AuthMode;
+  role: Role;
+  setMode: (mode: AuthMode) => void;
+  setRole: (role: Role) => void;
+  onComplete: (session: Session) => void;
+}) {
   const [name, setName] = useState('');
   const [identifier, setIdentifier] = useState('');
   const [email, setEmail] = useState('');
@@ -156,11 +331,17 @@ function AuthScreen({mode, role, setMode, setRole, onComplete}: {mode: AuthMode;
 
   const submit = async () => {
     if (mode === 'login' && (!identifier.trim() || !password.trim())) {
-      Alert.alert('Missing details', 'Enter your email or username and password.');
+      Alert.alert(
+        'Missing details',
+        'Enter your email or username and password.',
+      );
       return;
     }
     if (mode === 'register') {
-      Alert.alert('Registration verification required', 'New accounts require email OTP verification and a phone number. That secure registration flow is being connected next.');
+      Alert.alert(
+        'Registration verification required',
+        'New accounts require email OTP verification and a phone number. That secure registration flow is being connected next.',
+      );
       return;
     }
     setSubmitting(true);
@@ -168,7 +349,10 @@ function AuthScreen({mode, role, setMode, setRole, onComplete}: {mode: AuthMode;
       const nextSession = await login(identifier.trim(), password);
       onComplete(nextSession);
     } catch (error) {
-      const message = error instanceof ApiError || error instanceof Error ? error.message : 'Unable to connect to ThinkerSocial.';
+      const message =
+        error instanceof ApiError || error instanceof Error
+          ? error.message
+          : 'Unable to connect to ThinkerSocial.';
       Alert.alert('Login failed', message);
     } finally {
       setSubmitting(false);
@@ -177,128 +361,642 @@ function AuthScreen({mode, role, setMode, setRole, onComplete}: {mode: AuthMode;
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <KeyboardAvoidingView style={styles.authRoot} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView contentContainerStyle={styles.authScroll} keyboardShouldPersistTaps="handled">
-          <Image source={require('./assets/ThinkersLogo.jpg')} style={styles.logoImage} resizeMode="contain" accessibilityLabel="Thinkers logo" />
+      <KeyboardAvoidingView
+        style={styles.authRoot}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <ScrollView
+          contentContainerStyle={styles.authScroll}
+          keyboardShouldPersistTaps="handled"
+        >
+          <Image
+            source={require('./assets/ThinkersLogo.jpg')}
+            style={styles.logoImage}
+            resizeMode="contain"
+            accessibilityLabel="Thinkers logo"
+          />
           <Text style={styles.brand}>Thinkers</Text>
-          <Text style={styles.authWelcome}>Welcome to the world of Thinkers</Text>
+          <Text style={styles.authWelcome}>
+            Welcome to the world of Thinkers
+          </Text>
+          {expired && mode === 'login' && (
+            <Text style={styles.infoText} accessibilityRole="alert">
+              Your session has expired. Please sign in again.
+            </Text>
+          )}
           <View style={styles.authCard}>
-            <Text style={styles.title}>{mode === 'login' ? 'Login' : 'Create new account'}</Text>
-            {mode === 'register' && <Field label="Full name" value={name} onChangeText={setName} placeholder="Your full name" />}
-            <Field label={mode === 'login' ? 'Email or username' : 'Username'} value={identifier} onChangeText={setIdentifier} placeholder={mode === 'login' ? 'Enter email or username' : 'Choose a username'} />
-            {mode === 'register' && <Field label="Email" value={email} onChangeText={setEmail} placeholder="you@example.com" keyboardType="email-address" />}
-            <Field label="Password" value={password} onChangeText={setPassword} placeholder="Enter password" secureTextEntry />
-            {mode === 'register' && <Field label="Country" value={country} onChangeText={setCountry} placeholder="Country" />}
+            <Text style={styles.title}>
+              {mode === 'login' ? 'Login' : 'Create new account'}
+            </Text>
+            {mode === 'register' && (
+              <Field
+                label="Full name"
+                value={name}
+                onChangeText={setName}
+                placeholder="Your full name"
+              />
+            )}
+            <Field
+              label={mode === 'login' ? 'Email or username' : 'Username'}
+              value={identifier}
+              onChangeText={setIdentifier}
+              placeholder={
+                mode === 'login'
+                  ? 'Enter email or username'
+                  : 'Choose a username'
+              }
+            />
+            {mode === 'register' && (
+              <Field
+                label="Email"
+                value={email}
+                onChangeText={setEmail}
+                placeholder="you@example.com"
+                keyboardType="email-address"
+              />
+            )}
+            <Field
+              label="Password"
+              value={password}
+              onChangeText={setPassword}
+              placeholder="Enter password"
+              secureTextEntry
+            />
+            {mode === 'register' && (
+              <Field
+                label="Country"
+                value={country}
+                onChangeText={setCountry}
+                placeholder="Country"
+              />
+            )}
             {mode === 'register' && (
               <>
                 <Text style={styles.fieldLabel}>Choose your role</Text>
                 <View style={styles.roleRow}>
-                  {roles.map(item => <RolePill key={item} role={item} active={item === role} onPress={() => setRole(item)} />)}
+                  {roles.map(item => (
+                    <RolePill
+                      key={item}
+                      role={item}
+                      active={item === role}
+                      onPress={() => setRole(item)}
+                    />
+                  ))}
                 </View>
-                <Text style={styles.roleDescription}>{roleCopy[role].tagline} {roleCopy[role].description}</Text>
-                {role === 'Researcher' && <Field label="Area of research" value={researchArea} onChangeText={setResearchArea} placeholder="Technology, health, education..." />}
-                {role === 'Investor' && <Field label="Investment range" value={investmentRange} onChangeText={setInvestmentRange} placeholder="Select amount range" />}
+                <Text style={styles.roleDescription}>
+                  {roleCopy[role].tagline} {roleCopy[role].description}
+                </Text>
+                {role === 'Researcher' && (
+                  <Field
+                    label="Area of research"
+                    value={researchArea}
+                    onChangeText={setResearchArea}
+                    placeholder="Technology, health, education..."
+                  />
+                )}
+                {role === 'Investor' && (
+                  <Field
+                    label="Investment range"
+                    value={investmentRange}
+                    onChangeText={setInvestmentRange}
+                    placeholder="Select amount range"
+                  />
+                )}
               </>
             )}
-            <Pressable style={[styles.primaryButton, submitting && styles.buttonDisabled]} onPress={submit} disabled={submitting}>
-              {submitting ? <ActivityIndicator color="#FFFFFF" /> : <Text style={styles.primaryButtonText}>{mode === 'login' ? 'Login' : 'Register'}</Text>}
+            <Pressable
+              style={[
+                styles.primaryButton,
+                submitting && styles.buttonDisabled,
+              ]}
+              onPress={submit}
+              disabled={submitting}
+            >
+              {submitting ? (
+                <ActivityIndicator color="#FFFFFF" />
+              ) : (
+                <Text style={styles.primaryButtonText}>
+                  {mode === 'login' ? 'Login' : 'Register'}
+                </Text>
+              )}
             </Pressable>
-            {mode === 'login' && <Pressable onPress={() => Alert.alert('Password recovery', 'We will send a secure recovery link to your registered email.')}><Text style={styles.linkText}>Forgot password?</Text></Pressable>}
-            <Pressable onPress={() => setMode(mode === 'login' ? 'register' : 'login')}><Text style={styles.switchText}>{mode === 'login' ? 'Create a new account' : 'Already have an account? Login'}</Text></Pressable>
+            {mode === 'login' && (
+              <Pressable
+                onPress={() =>
+                  Alert.alert(
+                    'Password recovery',
+                    'We will send a secure recovery link to your registered email.',
+                  )
+                }
+              >
+                <Text style={styles.linkText}>Forgot password?</Text>
+              </Pressable>
+            )}
+            <Pressable
+              onPress={() => setMode(mode === 'login' ? 'register' : 'login')}
+            >
+              <Text style={styles.switchText}>
+                {mode === 'login'
+                  ? 'Create a new account'
+                  : 'Already have an account? Login'}
+              </Text>
+            </Pressable>
           </View>
-          <Text style={styles.authFooter}>Terms & Conditions  ·  Privacy  ·  Help</Text>
+          <Text style={styles.authFooter}>
+            {'Terms & Conditions  ·  Privacy  ·  Help'}
+          </Text>
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }
 
-function Header({role, onMenu, onSearch, onNotifications}: {role: Role; onMenu: () => void; onSearch: () => void; onNotifications: () => void}) {
-  return <View style={styles.header}><Pressable onPress={onMenu} hitSlop={12} accessibilityLabel="Open menu"><Text style={styles.headerIcon}>☰</Text></Pressable><View><Text style={styles.headerBrand}>Thinkers</Text><Text style={[styles.headerRole, {color: colors.roles[role]}]}>{role}</Text></View><View style={styles.headerActions}><Pressable onPress={onSearch} hitSlop={12} accessibilityLabel="Search"><Text style={styles.headerIcon}>⌕</Text></Pressable><Pressable onPress={onNotifications} hitSlop={12} accessibilityLabel="Notifications"><Text style={styles.headerIcon}>♧</Text></Pressable></View></View>;
+function Header({
+  onBack,
+  role,
+  onMenu,
+  onSearch,
+  onNotifications,
+}: {
+  onBack?: () => void;
+  role: Role;
+  onMenu: () => void;
+  onSearch: () => void;
+  onNotifications: () => void;
+}) {
+  return (
+    <View style={styles.header}>
+      <View style={styles.headerActions}>
+        {onBack && (
+          <Pressable
+            hitSlop={6}
+            onPress={onBack}
+            accessibilityLabel="Go back"
+            accessibilityRole="button"
+          >
+            <Text style={styles.headerIcon}>←</Text>
+          </Pressable>
+        )}
+        <Pressable onPress={onMenu} hitSlop={12} accessibilityLabel="Open menu">
+          <Text style={styles.headerIcon}>☰</Text>
+        </Pressable>
+      </View>
+      <View>
+        <Text style={styles.headerBrand}>Thinkers</Text>
+        <Text style={[styles.headerRole, { color: colors.roles[role] }]}>
+          {role}
+        </Text>
+      </View>
+      <View style={styles.headerActions}>
+        <Pressable onPress={onSearch} hitSlop={12} accessibilityLabel="Search">
+          <Text style={styles.headerIcon}>⌕</Text>
+        </Pressable>
+        <Pressable
+          onPress={onNotifications}
+          hitSlop={12}
+          accessibilityLabel="Notifications"
+        >
+          <Text style={styles.headerIcon}>♧</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
 }
 
-function MainScreen({screen, role, username, session, profileUserId, profilePostsUserId, profileCollection, onNavigate, onOpenProfile, onOpenProfilePosts, onOpenProfileCollection}: {screen: Screen; role: Role; username: string; session: Session; profileUserId?: string; profilePostsUserId?: string; profileCollection?: string; onNavigate: (screen: Screen) => void; onOpenProfile: (id: string) => void; onOpenProfilePosts: (id: string) => void; onOpenProfileCollection: (id: string, section: string) => void}) {
+function MainScreen({
+  feedVersion,
+  onPublish,
+  onDone,
+  screen,
+  role,
+  username,
+  session,
+  profileUserId,
+  profilePostsUserId,
+  profileCollection,
+  onNavigate,
+  onOpenProfile,
+  onOpenProfilePosts,
+  onOpenProfileCollection,
+}: {
+  feedVersion: number;
+  onPublish: () => void;
+  onDone: () => void;
+  screen: Screen;
+  role: Role;
+  username: string;
+  session: Session;
+  profileUserId?: string;
+  profilePostsUserId?: string;
+  profileCollection?: string;
+  onNavigate: (screen: Screen) => void;
+  onOpenProfile: (id: string) => void;
+  onOpenProfilePosts: (id: string) => void;
+  onOpenProfileCollection: (id: string, section: string) => void;
+}) {
   switch (screen) {
-    case 'search': return <SearchScreen role={role} token={session.token} onOpenProfile={onOpenProfile} />;
-    case 'create': return <CreateScreen token={session.token} userId={session.userId} />;
-    case 'messages': return <LiveMessagesScreen key={session.userId} token={session.token} userId={session.userId} />;
-    case 'notifications': return <LiveNotificationsScreen token={session.token} userId={session.userId} />;
-    case 'profile': return <LiveProfileScreen role={role} username={username} token={session.token} userId={profileUserId || session.userId} ownUserId={session.userId} onNavigate={onNavigate} onOpenProfilePosts={onOpenProfilePosts} onOpenProfileCollection={onOpenProfileCollection} />;
-    case 'profilePosts': return <ProfilePostsScreen token={session.token} viewerId={session.userId} profileUserId={profilePostsUserId || session.userId} onOpenProfile={onOpenProfile} />;
-    case 'profileCollection': return <ProfileCollectionScreen token={session.token} viewerId={session.userId} profileUserId={profilePostsUserId || session.userId} section={profileCollection || 'Posts'} />;
-    case 'profileEdit': return <EditRoleProfileScreen key={session.userId} token={session.token} userId={session.userId} role={session.role} onDone={() => onNavigate('profile')} />;
-    case 'video': return <LiveVideoScreen token={session.token} userId={session.userId} />;
-    case 'media': return <LiveMediaScreen token={session.token} userId={session.userId} />;
-    case 'blog': return <LiveBlogScreen token={session.token} userId={session.userId} />;
-    case 'settings': return <LiveSettingsScreen token={session.token} userId={session.userId} />;
-    case 'help': return <SimpleScreen title="Help" text="Find answers, report an issue, or contact Thinkers support." />;
-    default: return <HomeScreen role={role} token={session.token} userId={session.userId} profilePicture={session.profilePicture} onCreate={() => onNavigate('create')} onOpenProfile={onOpenProfile} />;
+    case 'search':
+      return (
+        <SearchScreen
+          role={role}
+          token={session.token}
+          onOpenProfile={onOpenProfile}
+        />
+      );
+    case 'create':
+      return (
+        <CreateScreen
+          onPublish={onPublish}
+          token={session.token}
+          userId={session.userId}
+        />
+      );
+    case 'messages':
+      return (
+        <LiveMessagesScreen
+          key={session.userId}
+          token={session.token}
+          userId={session.userId}
+        />
+      );
+    case 'notifications':
+      return (
+        <LiveNotificationsScreen
+          token={session.token}
+          userId={session.userId}
+        />
+      );
+    case 'profile':
+      return (
+        <LiveProfileScreen
+          role={role}
+          username={username}
+          token={session.token}
+          userId={profileUserId || session.userId}
+          ownUserId={session.userId}
+          onNavigate={onNavigate}
+          onOpenProfilePosts={onOpenProfilePosts}
+          onOpenProfileCollection={onOpenProfileCollection}
+        />
+      );
+    case 'profilePosts':
+      return (
+        <ProfilePostsScreen
+          token={session.token}
+          viewerId={session.userId}
+          profileUserId={profilePostsUserId || session.userId}
+          onOpenProfile={onOpenProfile}
+        />
+      );
+    case 'profileCollection':
+      return (
+        <ProfileCollectionScreen
+          onOpenProfile={onOpenProfile}
+          token={session.token}
+          viewerId={session.userId}
+          profileUserId={profilePostsUserId || session.userId}
+          section={profileCollection || 'Posts'}
+        />
+      );
+    case 'profileEdit':
+      return (
+        <EditRoleProfileScreen
+          key={session.userId}
+          token={session.token}
+          userId={session.userId}
+          role={session.role}
+          onDone={onDone}
+        />
+      );
+    case 'video':
+      return (
+        <LiveVideoScreen
+          onOpenProfile={onOpenProfile}
+          token={session.token}
+          userId={session.userId}
+        />
+      );
+    case 'media':
+      return (
+        <LiveMediaScreen
+          onOpenProfile={onOpenProfile}
+          token={session.token}
+          userId={session.userId}
+        />
+      );
+    case 'blog':
+      return (
+        <LiveBlogScreen
+          onOpenProfile={onOpenProfile}
+          token={session.token}
+          userId={session.userId}
+        />
+      );
+    case 'settings':
+      return (
+        <LiveSettingsScreen token={session.token} userId={session.userId} />
+      );
+    case 'help':
+      return (
+        <SimpleScreen
+          title="Help"
+          text="Find answers, report an issue, or contact Thinkers support."
+        />
+      );
+    default:
+      return (
+        <HomeScreen
+          feedVersion={feedVersion}
+          role={role}
+          token={session.token}
+          userId={session.userId}
+          profilePicture={session.profilePicture}
+          onCreate={() => onNavigate('create')}
+          onOpenProfile={onOpenProfile}
+        />
+      );
   }
 }
 
-function HomeScreen({role, token, userId, profilePicture, onCreate, onOpenProfile}: {role: Role; token: string; userId: string; profilePicture?: string | null; onCreate: () => void; onOpenProfile: (id: string) => void}) {
-  const [tab, setTab] = useState<FeedTab>('Global');
+function HomeScreen({
+  feedVersion,
+  role,
+  token,
+  userId,
+  profilePicture,
+  onCreate,
+  onOpenProfile,
+}: {
+  feedVersion: number;
+  role: Role;
+  token: string;
+  userId: string;
+  profilePicture?: string | null;
+  onCreate: () => void;
+  onOpenProfile: (id: string) => void;
+}) {
+  const [tab, setTab] = useRouteState<FeedTab>('filter', 'Global');
   const [posts, setPosts] = usePostList<CardPost>();
-  const [loading, setLoading] = useState(true);
+  const [page, setPage] = useRouteState('page', 0);
+  const [hasMore, setHasMore] = useRouteState('more', false);
+  const [version, setVersion] = useRouteState('version', -1);
+  const [loading, setLoading] = useState(page === 0);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState('');
-  const [page, setPage] = useState(1);
-  const [hasMore, setHasMore] = useState(false);
-
-  const loadPage = useCallback(async (requestedPage: number, append: boolean) => {
-    if (append) setLoadingMore(true); else setLoading(true);
-    setError('');
-    try {
-      const response = tab === 'Global'
-        ? await getFeed(token, userId, requestedPage)
-        : await getRelationIds(token, userId, tab.toLowerCase() as 'friends' | 'following' | 'followers').then(async ids => {
-          if (!ids.length) return {posts: [], pagination: {hasNextPage: false}};
-          const feed = await getFeed(token, userId, requestedPage);
-          return {...feed, posts: (feed.posts || []).filter(post => ids.includes(postOwnerId(post)))};
-        });
-      const cards = await Promise.all((response.posts || []).map(async post => {
-        const card = toPostCard(post);
-        if (card.originalOwnerId && !card.originalProfilePicture) {
-          try {
-            const detail = await getUserDetail(token, card.originalOwnerId, userId);
-            card.originalName = detail.user?.fullName || detail.user?.username || card.originalName;
-            card.originalProfilePicture = detail.user?.profilePicture;
-            card.originalRole = (detail.user?.user_role || detail.user?.role || card.originalRole) as Role;
-            card.name = card.originalName || card.name;
-            card.role = card.originalRole || card.role;
-            card.profilePicture = card.originalProfilePicture || card.profilePicture;
-          } catch { /* retain API-provided details */ }
+  const [error, setError] = useState<{
+    problem: Problem;
+    page: number;
+    append: boolean;
+  }>();
+  const generation = useRef(0);
+  const cancelLoad = useCallback(() => {
+    generation.current++;
+  }, []);
+  useEffect(() => cancelLoad, [cancelLoad]);
+  const loadPage = useCallback(
+    async (requestedPage: number, append: boolean) => {
+      const id = ++generation.current;
+      setLoadingMore(append);
+      setLoading(!append);
+      setError(undefined);
+      try {
+        const response =
+          tab === 'Global'
+            ? await getFeed(token, userId, requestedPage)
+            : await getRelationIds(
+                token,
+                userId,
+                tab.toLowerCase() as 'friends' | 'following' | 'followers',
+              ).then(async ids => {
+                if (!ids.length)
+                  return { posts: [], pagination: { hasNextPage: false } };
+                const feed = await getFeed(token, userId, requestedPage);
+                return {
+                  ...feed,
+                  posts: (feed.posts || []).filter(post =>
+                    ids.includes(postOwnerId(post)),
+                  ),
+                };
+              });
+        if (id !== generation.current) return;
+        if (!Array.isArray(response.posts)) throw new Error('Missing posts');
+        const cards = await Promise.all(
+          (response.posts || []).map(async post => {
+            const card = toPostCard(post);
+            if (card.originalOwnerId && !card.originalProfilePicture) {
+              try {
+                const detail = await getUserDetail(
+                  token,
+                  card.originalOwnerId,
+                  userId,
+                );
+                card.originalName =
+                  detail.user?.fullName ||
+                  detail.user?.username ||
+                  card.originalName;
+                card.originalProfilePicture = detail.user?.profilePicture;
+                card.originalRole = (detail.user?.user_role ||
+                  detail.user?.role ||
+                  card.originalRole) as Role;
+                card.name = card.originalName || card.name;
+                card.role = card.originalRole || card.role;
+                card.profilePicture =
+                  card.originalProfilePicture || card.profilePicture;
+              } catch {
+                /* retain API-provided details */
+              }
+            }
+            return card;
+          }),
+        );
+        if (id !== generation.current) return;
+        setPosts(current =>
+          append
+            ? [
+                ...current,
+                ...cards.filter(
+                  card =>
+                    !card.postId ||
+                    !current.some(existing => existing.postId === card.postId),
+                ),
+              ]
+            : cards,
+        );
+        setPage(requestedPage);
+        setVersion(feedVersion);
+        setHasMore(
+          Boolean(
+            response.pagination?.hasNextPage ?? response.posts.length === 10,
+          ),
+        );
+      } catch (failure) {
+        if (id !== generation.current) return;
+        const problem = problemFor(failure);
+        if (problem === 'private' || problem === 'expired') {
+          setPosts([]);
+          setHasMore(false);
         }
-        return card;
-      }));
-      setPosts(current => append ? [...current, ...cards] : cards);
-      setPage(requestedPage);
-      setHasMore(Boolean(response.pagination?.hasNextPage ?? (response.posts || []).length === 10));
-    } catch (errorResponse) {
-      if (!append) setPosts([]);
-      setError(errorResponse instanceof Error ? errorResponse.message : 'Unable to load the live feed.');
-    } finally {
-      setLoading(false);
-      setLoadingMore(false);
-    }
-  }, [tab, token, userId, setPosts]);
+        setError({ problem, page: requestedPage, append });
+      } finally {
+        if (id === generation.current) {
+          setLoading(false);
+          setLoadingMore(false);
+        }
+      }
+    },
+    [
+      token,
+      userId,
+      tab,
+      setPosts,
+      setPage,
+      setVersion,
+      setHasMore,
+      feedVersion,
+    ],
+  );
 
-  useEffect(() => { setPage(1); setHasMore(false); loadPage(1, false); }, [loadPage]);
-
-  return <ScrollView contentContainerStyle={styles.screenPad} showsVerticalScrollIndicator={false}>
-    <View style={styles.greetingRow}><View><Text style={styles.eyebrow}>GOOD MORNING</Text><Text style={styles.screenHeading}>Your Thinkers feed</Text></View><View style={[styles.roleBadge, {backgroundColor: `${colors.roles[role]}22`}]}><Text style={[styles.roleBadgeText, {color: colors.roles[role]}]}>{role}</Text></View></View>
-    <Pressable style={styles.createPrompt} onPress={onCreate}><Avatar name="You" role={role} profilePicture={profilePicture} /><Text style={styles.promptText}>Spread an idea, update, or discovery...</Text><Text style={styles.addText}>＋</Text></Pressable>
-    <View style={styles.tabRow}>{(['Global', 'Friends', 'Following', 'Followers'] as FeedTab[]).map(item => <Pressable key={item} onPress={() => setTab(item)} style={[styles.feedTab, tab === item && styles.feedTabActive]}><Text style={[styles.feedTabText, tab === item && styles.feedTabTextActive]}>{item}</Text></Pressable>)}</View>
-    <Text style={styles.sectionHint}>{loading ? 'Loading your live Thinkers feed…' : error || (tab === 'Global' ? 'Curated community content, including posts you have spread.' : `${tab} posts from your live connections`)}</Text>
-    {!loading && !error && posts.length === 0 ? <View style={styles.emptyState}><Text style={styles.emptyTitle}>No {tab === 'Global' ? 'live' : tab.toLowerCase()} posts</Text><Text style={styles.mutedText}>{tab === 'Global' ? 'Posts from the Thinkers API will appear here.' : `No posts were found from your ${tab.toLowerCase()}.`}</Text></View> : null}
-    {posts.map((post, index) => <PostCard key={post.postId || `${post.name}-${index}`} post={post} token={token} userId={userId} onOpenProfile={onOpenProfile} onChanged={() => loadPage(1, false)} />)}
-    {!loading && !error && hasMore ? <Pressable style={styles.loadMoreButton} onPress={() => loadPage(page + 1, true)} disabled={loadingMore}><Text style={styles.loadMoreText}>{loadingMore ? 'Loading…' : 'Load more'}</Text></Pressable> : null}
-  </ScrollView>;
+  useEffect(() => {
+    if (page === 0 || version !== feedVersion) loadPage(1, false);
+  }, [loadPage, page, version, feedVersion]);
+  const switchFilter = (next: FeedTab) => {
+    if (tab === next) return;
+    cancelLoad();
+    setPosts([]);
+    setHasMore(false);
+    setPage(0);
+    setLoading(true);
+    setError(undefined);
+    setTab(next);
+  };
+  return (
+    <RouteScroll
+      contentContainerStyle={styles.screenPad}
+      showsVerticalScrollIndicator={false}
+      refreshControl={
+        <RefreshControl
+          refreshing={loading && page > 0}
+          onRefresh={() => loadPage(1, false)}
+        />
+      }
+    >
+      <View style={styles.greetingRow}>
+        <View>
+          <Text style={styles.eyebrow}>GOOD MORNING</Text>
+          <Text style={styles.screenHeading}>Your Thinkers feed</Text>
+        </View>
+        <View
+          style={[
+            styles.roleBadge,
+            { backgroundColor: `${colors.roles[role]}22` },
+          ]}
+        >
+          <Text style={[styles.roleBadgeText, { color: colors.roles[role] }]}>
+            {role}
+          </Text>
+        </View>
+      </View>
+      <Pressable style={styles.createPrompt} onPress={onCreate}>
+        <Avatar name="You" role={role} profilePicture={profilePicture} />
+        <Text style={styles.promptText}>
+          Spread an idea, update, or discovery...
+        </Text>
+        <Text style={styles.addText}>＋</Text>
+      </Pressable>
+      <View style={styles.tabRow}>
+        {(['Global', 'Friends', 'Following', 'Followers'] as FeedTab[]).map(
+          item => (
+            <Pressable
+              key={item}
+              onPress={() => switchFilter(item)}
+              style={[styles.feedTab, tab === item && styles.feedTabActive]}
+            >
+              <Text
+                style={[
+                  styles.feedTabText,
+                  tab === item && styles.feedTabTextActive,
+                ]}
+              >
+                {item}
+              </Text>
+            </Pressable>
+          ),
+        )}
+      </View>
+      <Text style={styles.sectionHint}>
+        {tab === 'Global'
+          ? 'Curated community content, including posts you have spread.'
+          : tab + ' posts from your live connections'}
+      </Text>
+      {loading && !page && (
+        <RequestState
+          state={{ loading: true, retry: () => loadPage(1, false) }}
+          subject="posts"
+        />
+      )}
+      {!loading && !error && !hasMore && posts.length === 0 ? (
+        <View style={styles.emptyState}>
+          <Text style={styles.emptyTitle}>
+            No {tab === 'Global' ? 'live' : tab.toLowerCase()} posts
+          </Text>
+          <Text style={styles.mutedText}>
+            {tab === 'Global'
+              ? 'Posts from the Thinkers API will appear here.'
+              : `No posts were found from your ${tab.toLowerCase()}.`}
+          </Text>
+        </View>
+      ) : null}
+      {posts.map((post, index) => (
+        <PostCard
+          key={post.postId || `${post.name}-${index}`}
+          post={post}
+          token={token}
+          userId={userId}
+          onOpenProfile={onOpenProfile}
+          onChanged={() => {
+            if (page === 1) loadPage(1, false);
+          }}
+          onUpdate={
+            post.postId
+              ? change =>
+                  setPosts(items =>
+                    items.map(item =>
+                      item.postId === post.postId ? change(item) : item,
+                    ),
+                  )
+              : undefined
+          }
+        />
+      ))}
+      {error && (
+        <RequestState
+          state={{
+            loading: false,
+            problem: error.problem,
+            retry: () => loadPage(error.page, error.append),
+          }}
+          subject="posts"
+        />
+      )}
+      {!loading && !error && hasMore ? (
+        <Pressable
+          style={styles.loadMoreButton}
+          onPress={() => loadPage(page + 1, true)}
+          disabled={loadingMore}
+        >
+          <Text style={styles.loadMoreText}>
+            {loadingMore ? 'Loading…' : 'Load more'}
+          </Text>
+        </Pressable>
+      ) : null}
+    </RouteScroll>
+  );
 }
 
 function postOwnerId(post: RemotePost): string {
   const owner = (post as any).user_id || post.user?._id || '';
-  return String(typeof owner === 'object' ? owner._id || owner.id || '' : owner);
+  return String(
+    typeof owner === 'object' ? owner._id || owner.id || '' : owner,
+  );
 }
 
 function postTypeLabel(post: RemotePost): string {
@@ -313,40 +1011,138 @@ function formatPostDate(value?: string): string {
   if (!value) return 'Date unavailable';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleDateString('en-IN', {day: '2-digit', month: 'short', year: 'numeric'});
+  return date.toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
 }
 
-function LinkedPostText({text}: {text: string}) {
+function LinkedPostText({ text }: { text: string }) {
   const [expanded, setExpanded] = useState(false);
   const isLong = text.length > 280;
-  const visibleText = isLong && !expanded ? `${text.slice(0, 280).trimEnd()}…` : text;
-  return <View><Text style={styles.postText}>{visibleText.split(/((?:https?:\/\/|www\.)[^\s]+)/gi).map((part, index) => /^https?:\/\//i.test(part) || /^www\./i.test(part) ? <Text key={`${part}-${index}`} style={styles.postLink} onPress={() => openExternalLink(part)}>{part}</Text> : part)}</Text>{isLong ? <Pressable onPress={() => setExpanded(value => !value)} accessibilityRole="button"><Text style={styles.readMore}>{expanded ? 'Read Less' : 'Read More'}</Text></Pressable> : null}</View>;
+  const visibleText =
+    isLong && !expanded ? `${text.slice(0, 280).trimEnd()}…` : text;
+  return (
+    <View>
+      <Text style={styles.postText}>
+        {visibleText
+          .split(/((?:https?:\/\/|www\.)[^\s]+)/gi)
+          .map((part, index) =>
+            /^https?:\/\//i.test(part) || /^www\./i.test(part) ? (
+              <Text
+                key={`${part}-${index}`}
+                style={styles.postLink}
+                onPress={() => openExternalLink(part)}
+              >
+                {part}
+              </Text>
+            ) : (
+              part
+            ),
+          )}
+      </Text>
+      {isLong ? (
+        <Pressable
+          onPress={() => setExpanded(value => !value)}
+          accessibilityRole="button"
+        >
+          <Text style={styles.readMore}>
+            {expanded ? 'Read Less' : 'Read More'}
+          </Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
 }
 
-function openExternalLink(value: string) { const href = /^https?:\/\//i.test(value) ? value : `https://${value}`; Linking.openURL(href).catch(() => undefined); }
-function isUsernameField(path: string): boolean { const key = path.split('.').pop()?.replace(/\[\d+\]/g, '').toLowerCase() || ''; return key === 'username' || key === 'user_name'; }
-function isImageReference(label: string, value: string): boolean { return /(image|photo|picture|avatar|logo|thumbnail|media)/i.test(label) || /\.(?:png|jpe?g|gif|webp|svg)(?:[?#].*)?$/i.test(value) || /\/uploads\//i.test(value); }
-function ProfileValue({label, value}: {label: string; value: string}) { if (isImageReference(label, value)) return <Image source={{uri: mediaUrl(value)}} style={styles.profileFieldImage} resizeMode="contain" accessibilityLabel={label} />; if (/^(?:https?:\/\/|www\.)/i.test(value)) return <Pressable onPress={() => openExternalLink(value)}><Text style={[styles.profileDataValueWide, styles.postLink]}>{value}</Text></Pressable>; return <Text style={styles.profileDataValueWide}>{value}</Text>; }
+function openExternalLink(value: string) {
+  const href = /^https?:\/\//i.test(value) ? value : `https://${value}`;
+  Linking.openURL(href).catch(() => undefined);
+}
+function isUsernameField(path: string): boolean {
+  const key =
+    path
+      .split('.')
+      .pop()
+      ?.replace(/\[\d+\]/g, '')
+      .toLowerCase() || '';
+  return key === 'username' || key === 'user_name';
+}
+function isImageReference(label: string, value: string): boolean {
+  return (
+    /(image|photo|picture|avatar|logo|thumbnail|media)/i.test(label) ||
+    /\.(?:png|jpe?g|gif|webp|svg)(?:[?#].*)?$/i.test(value) ||
+    /\/uploads\//i.test(value)
+  );
+}
+function ProfileValue({ label, value }: { label: string; value: string }) {
+  if (isImageReference(label, value))
+    return (
+      <Image
+        source={{ uri: mediaUrl(value) }}
+        style={styles.profileFieldImage}
+        resizeMode="contain"
+        accessibilityLabel={label}
+      />
+    );
+  if (/^(?:https?:\/\/|www\.)/i.test(value))
+    return (
+      <Pressable onPress={() => openExternalLink(value)}>
+        <Text style={[styles.profileDataValueWide, styles.postLink]}>
+          {value}
+        </Text>
+      </Pressable>
+    );
+  return <Text style={styles.profileDataValueWide}>{value}</Text>;
+}
 
 function toPostCard(post: RemotePost): CardPost {
-  const role = (post.role || post.user_role || post.user?.role || 'Socializer') as Role;
+  const role = (post.role ||
+    post.user_role ||
+    post.user?.role ||
+    'Socializer') as Role;
   return {
     postId: post._id || post.post_id,
     ownerId: postOwnerId(post),
-    displayOwnerId: post.original_user?.original_user?.user_id || postOwnerId(post),
-    name: post.original_user?.original_user?.fullName || post.original_user?.original_user?.username || post.fullName || post.username || post.user?.fullName || 'Thinkers member',
-    role: roles.includes((post.original_user?.original_user?.user_role || role) as Role) ? (post.original_user?.original_user?.user_role || role) as Role : 'Socializer' as Role,
-    time: formatPostDate(post.createdAt || post.CreatedTimeStamp || post.created_at || post.updated_at),
-    text: post.content || post.text || post.title || 'Shared an update with the Thinkers community.',
-    type: post.type === 'Video' ? 'Video' : post.type === 'Blog' ? 'Blog' : 'Text',
+    displayOwnerId:
+      post.original_user?.original_user?.user_id || postOwnerId(post),
+    name:
+      post.original_user?.original_user?.fullName ||
+      post.original_user?.original_user?.username ||
+      post.fullName ||
+      post.username ||
+      post.user?.fullName ||
+      'Thinkers member',
+    role: roles.includes(
+      (post.original_user?.original_user?.user_role || role) as Role,
+    )
+      ? ((post.original_user?.original_user?.user_role || role) as Role)
+      : ('Socializer' as Role),
+    time: formatPostDate(
+      post.createdAt ||
+        post.CreatedTimeStamp ||
+        post.created_at ||
+        post.updated_at,
+    ),
+    text:
+      post.content ||
+      post.text ||
+      post.title ||
+      'Shared an update with the Thinkers community.',
+    type:
+      post.type === 'Video' ? 'Video' : post.type === 'Blog' ? 'Blog' : 'Text',
     postLabel: postTypeLabel(post),
     contentType: post.contentType,
     mediaFilename: post.metadata?.media?.filename,
     profilePicture: post.profilePicture || post.user?.profilePicture,
     visibility: (post as any).visibility,
     originalOwnerId: post.original_user?.original_user?.user_id,
-    originalName: post.original_user?.original_user?.fullName || post.original_user?.original_user?.username,
-    originalRole: (post.original_user?.original_user?.user_role || 'Socializer') as Role,
+    originalName:
+      post.original_user?.original_user?.fullName ||
+      post.original_user?.original_user?.username,
+    originalRole: (post.original_user?.original_user?.user_role ||
+      'Socializer') as Role,
     salutes: post.numSalute || 0,
     hates: (post as any).numHate || 0,
     compliments: post.numCompliments || 0,
@@ -360,60 +1156,526 @@ function toPostCard(post: RemotePost): CardPost {
   };
 }
 
-function PostCard({post, token, userId, onOpenProfile, onChanged}: {post: CardPost; token: string; userId: string; onOpenProfile?: (id: string) => void; onChanged?: () => void}) {
-  const [state, setState] = useState(post);
+function PostCard({
+  onUpdate,
+  post,
+  token,
+  userId,
+  onOpenProfile,
+  onChanged,
+}: {
+  onUpdate?: (change: (current: CardPost) => CardPost) => void;
+  post: CardPost;
+  token: string;
+  userId: string;
+  onOpenProfile?: (id: string) => void;
+  onChanged?: () => void;
+}) {
+  const [local, updateLocal] = useState(post);
+  const state = onUpdate ? post : local;
+  const setState: (change: (current: CardPost) => CardPost) => void =
+    onUpdate || updateLocal;
   const [imageOpen, setImageOpen] = useState(false);
   const [actionUsersOpen, setActionUsersOpen] = useState(false);
-  useEffect(() => { if (post.originalOwnerId && !post.originalProfilePicture) getUserDetail(token, post.originalOwnerId, userId).then(detail => setState(current => ({...current, name: detail.user?.fullName || detail.user?.username || current.name, profilePicture: detail.user?.profilePicture || current.profilePicture, role: (detail.user?.user_role || detail.user?.role || current.role) as Role, originalName: detail.user?.fullName || detail.user?.username || current.originalName, originalProfilePicture: detail.user?.profilePicture, originalRole: (detail.user?.user_role || detail.user?.role || current.originalRole) as Role}))).catch(() => undefined); }, [post.originalOwnerId, post.originalProfilePicture, token, userId]);
+  useEffect(() => {
+    if (!onUpdate && post.originalOwnerId && !post.originalProfilePicture)
+      getUserDetail(token, post.originalOwnerId, userId)
+        .then(detail =>
+          setState(current => ({
+            ...current,
+            name:
+              detail.user?.fullName || detail.user?.username || current.name,
+            profilePicture:
+              detail.user?.profilePicture || current.profilePicture,
+            role: (detail.user?.user_role ||
+              detail.user?.role ||
+              current.role) as Role,
+            originalName:
+              detail.user?.fullName ||
+              detail.user?.username ||
+              current.originalName,
+            originalProfilePicture: detail.user?.profilePicture,
+            originalRole: (detail.user?.user_role ||
+              detail.user?.role ||
+              current.originalRole) as Role,
+          })),
+        )
+        .catch(() => undefined);
+  }, [
+    post.originalOwnerId,
+    post.originalProfilePicture,
+    token,
+    userId,
+    onUpdate,
+    setState,
+  ]);
   const [menuOpen, setMenuOpen] = useState(false);
   const [managing, setManaging] = useState(false);
   const [tagTarget, setTagTarget] = useState('');
   const [commentOpen, setCommentOpen] = useState(false);
   const [commentText, setCommentText] = useState('');
-  const [comments, setComments] = useState<Array<{_id?: string; reply?: string; user?: {fullName?: string; username?: string}}>>([]);
+
+  const discussion = useResource(
+    state.postId || '',
+    async () => (await getPostComments(token, state.postId!)).compliments || [],
+    0,
+    commentOpen && !!state.postId,
+  );
+  const comments = discussion.data || [];
   const act = async (kind: 'salute' | 'hate' | 'save' | 'spread') => {
-    if (!state.postId) { Alert.alert('Unavailable', 'This post cannot be actioned right now.'); return; }
+    if (!state.postId) {
+      Alert.alert('Unavailable', 'This post cannot be actioned right now.');
+      return;
+    }
     try {
-      if (kind === 'salute') await toggleSalute(token, userId, state.postId, 'salute');
-      if (kind === 'hate') await toggleSalute(token, userId, state.postId, 'hate');
+      if (kind === 'salute')
+        await toggleSalute(token, userId, state.postId, 'salute');
+      if (kind === 'hate')
+        await toggleSalute(token, userId, state.postId, 'hate');
       if (kind === 'save') await toggleSave(token, userId, state.postId);
-      const spreadResult = kind === 'spread' ? await toggleSpread(token, state.postId) : undefined;
-      setState(current => kind === 'salute' ? {...current, saluted: !current.saluted, salutes: Math.max(0, current.salutes + (current.saluted ? -1 : 1))} : kind === 'hate' ? {...current, hated: !current.hated, hates: Math.max(0, current.hates + (current.hated ? -1 : 1))} : kind === 'save' ? {...current, saved: !current.saved, saves: Math.max(0, current.saves + (current.saved ? -1 : 1))} : {...current, spread: spreadResult?.spread ?? !current.spread, spreads: spreadResult?.numSpread ?? Math.max(0, current.spreads + (spreadResult?.spread ? 1 : -1))});
+      const spreadResult =
+        kind === 'spread' ? await toggleSpread(token, state.postId) : undefined;
+      setState(current =>
+        kind === 'salute'
+          ? {
+              ...current,
+              saluted: !current.saluted,
+              salutes: Math.max(
+                0,
+                current.salutes + (current.saluted ? -1 : 1),
+              ),
+            }
+          : kind === 'hate'
+          ? {
+              ...current,
+              hated: !current.hated,
+              hates: Math.max(0, current.hates + (current.hated ? -1 : 1)),
+            }
+          : kind === 'save'
+          ? {
+              ...current,
+              saved: !current.saved,
+              saves: Math.max(0, current.saves + (current.saved ? -1 : 1)),
+            }
+          : {
+              ...current,
+              spread: spreadResult?.spread ?? !current.spread,
+              spreads:
+                spreadResult?.numSpread ??
+                Math.max(0, current.spreads + (spreadResult?.spread ? 1 : -1)),
+            },
+      );
       if (kind === 'spread') onChanged?.();
-    } catch (error) { Alert.alert('Action failed', error instanceof Error ? error.message : 'Please try again.'); }
+    } catch (error) {
+      Alert.alert(
+        'Action failed',
+        error instanceof Error ? error.message : 'Please try again.',
+      );
+    }
   };
-  const toggleComments = async () => { if (!state.postId) return; const next = !commentOpen; setCommentOpen(next); if (next) getPostComments(token, state.postId).then(response => setComments(response.compliments || [])).catch(() => setComments([])); };
-  const submitComment = async () => { if (!state.postId || !commentText.trim()) return; try { await addPostComment(token, userId, state.postId, commentText.trim()); setCommentText(''); const response = await getPostComments(token, state.postId); setComments(response.compliments || []); setState(current => ({...current, salutes: current.salutes})); } catch (error) { Alert.alert('Comment failed', error instanceof Error ? error.message : 'Please try again.'); } };
+  const toggleComments = () => {
+    if (state.postId) setCommentOpen(open => !open);
+  };
+  const submitComment = async () => {
+    if (!state.postId || !commentText.trim()) return;
+    try {
+      await addPostComment(token, userId, state.postId, commentText.trim());
+      setCommentText('');
+      setState(current => ({
+        ...current,
+        compliments: current.compliments + 1,
+      }));
+      discussion.retry();
+    } catch (error) {
+      Alert.alert(
+        'Comment failed',
+        error instanceof Error ? error.message : 'Please try again.',
+      );
+    }
+  };
   const owner = state.ownerId === userId;
-  const report = async () => { if (!state.postId) return; try { await reportPost(token, state.postId, 'Other'); setMenuOpen(false); Alert.alert('Reported', 'Thank you. The post has been reported.'); } catch (error) { Alert.alert('Report failed', error instanceof Error ? error.message : 'Please try again.'); } };
-  const tag = async () => { if (!state.postId || !tagTarget.trim()) return; try { await tagPost(token, state.postId, tagTarget.trim(), userId); setTagTarget(''); Alert.alert('Tagged', 'The user was tagged on this post.'); } catch (error) { Alert.alert('Tag failed', error instanceof Error ? error.message : 'Please try again.'); } };
-  return <><View style={styles.card}><View style={styles.postHeaderRow}><Pressable style={[styles.postHeader, styles.postHeaderAuthor]} onPress={() => state.ownerId && onOpenProfile?.(state.ownerId)}><Avatar name={state.name} role={state.role} profilePicture={state.profilePicture} /><View style={styles.flex}><Text style={styles.postName}>{state.name}</Text><Text style={[styles.postMeta, {color: colors.roles[state.role]}]}>Posted {state.time} · {roleInitial(state.role)} {state.role}</Text><Text style={styles.postTypeLabel}>{state.postLabel}</Text></View></Pressable><Pressable accessibilityRole="button" accessibilityLabel="Post options" disabled={managing} style={styles.moreButton} onPress={() => setMenuOpen(value => !value)}><Text style={styles.more}>•••</Text></Pressable></View>{menuOpen ? <View style={styles.actionMenu}>{owner ? (state.postId ? <OwnerActions token={token} postId={state.postId} visibility={state.visibility} onBusy={setManaging} onSaved={value=>{setState(current=>({...current,visibility:value}));setMenuOpen(false);}}/> : <Text style={styles.mutedText}>Post options unavailable.</Text>) : <Pressable onPress={report}><Text style={styles.menuAction}>Report</Text></Pressable>}<TextInput style={styles.tagInput} placeholder="User ID to tag" value={tagTarget} onChangeText={setTagTarget} placeholderTextColor="#98A2B3" /><Pressable disabled={managing} onPress={tag}><Text style={styles.menuAction}>Tag</Text></Pressable></View> : null}<LinkedPostText text={state.text} />{state.mediaFilename && state.contentType === 'picture' ? <Pressable onPress={() => setImageOpen(true)} accessibilityRole="button" accessibilityLabel="Open shared Thinkers photo"><Image source={{uri: mediaUrl(state.mediaFilename)}} style={styles.remoteImage} resizeMode="cover" accessibilityLabel="Shared Thinkers photo" /></Pressable> : null}{state.mediaFilename && state.contentType === 'video' ? <Video source={{uri: mediaUrl(state.mediaFilename)}} style={styles.remoteVideo} controls resizeMode="contain" /> : null}{state.mediaFilename && state.contentType === 'audio' ? <Video source={{uri: mediaUrl(state.mediaFilename)}} style={styles.audioPlayer} controls /> : null}{state.type === 'Blog' && !state.mediaFilename && <View style={styles.blogPreview}><Text style={styles.blogTitle}>Blog article</Text><Text style={styles.blogText}>Read the full article in Thinkers.</Text></View>}<View style={styles.actionRow}><Pressable onPress={() => act('salute')}><Text style={[styles.action, state.saluted && {color: colors.action}]}>♡ Salute {state.salutes || 0}</Text></Pressable><Pressable onPress={() => act('hate')}><Text style={[styles.action, state.hated && {color: colors.danger}]}>☹ Hate {state.hates || 0}</Text></Pressable><Pressable onPress={toggleComments}><Text style={styles.action}>◌ Compliment {comments.length || state.compliments || 0}</Text></Pressable><View style={[styles.spreadAction]}><Pressable onPress={() => act('spread')}><Text style={[styles.action, state.spread && {color: colors.primary}]}>↗ Spread</Text></Pressable><Pressable onPress={() => setActionUsersOpen(true)}><Text style={styles.actionCount}>{state.spreads || 0}</Text></Pressable></View><Pressable onPress={() => act('save')}><Text style={[styles.action, state.saved && {color: colors.primary}]}>▱ Save {state.saves || 0}</Text></Pressable></View>{commentOpen ? <View style={styles.commentBox}><TextInput style={styles.commentInput} placeholder="Write a compliment..." value={commentText} onChangeText={setCommentText} placeholderTextColor="#98A2B3" /><Pressable style={styles.commentButton} onPress={submitComment}><Text style={styles.commentButtonText}>Post</Text></Pressable>{comments.slice(0, 3).map((comment, commentIndex) => <Text key={comment._id || commentIndex} style={styles.commentText}><Text style={styles.commentAuthor}>{comment.user?.fullName || comment.user?.username || 'Thinkers member'}: </Text>{comment.reply}</Text>)}</View> : null}</View><ActionUsersModal visible={actionUsersOpen} postId={state.postId} token={token} action="spread" onClose={() => setActionUsersOpen(false)} onOpenProfile={onOpenProfile} /><MediaViewer visible={imageOpen} uri={state.mediaFilename ? mediaUrl(state.mediaFilename) : ''} onClose={() => setImageOpen(false)} /></>;
+  const report = async () => {
+    if (!state.postId) return;
+    try {
+      await reportPost(token, state.postId, 'Other');
+      setMenuOpen(false);
+      Alert.alert('Reported', 'Thank you. The post has been reported.');
+    } catch (error) {
+      Alert.alert(
+        'Report failed',
+        error instanceof Error ? error.message : 'Please try again.',
+      );
+    }
+  };
+  const tag = async () => {
+    if (!state.postId || !tagTarget.trim()) return;
+    try {
+      await tagPost(token, state.postId, tagTarget.trim(), userId);
+      setTagTarget('');
+      Alert.alert('Tagged', 'The user was tagged on this post.');
+    } catch (error) {
+      Alert.alert(
+        'Tag failed',
+        error instanceof Error ? error.message : 'Please try again.',
+      );
+    }
+  };
+  return (
+    <>
+      <View style={styles.card}>
+        <View style={styles.postHeaderRow}>
+          <Pressable
+            style={[styles.postHeader, styles.postHeaderAuthor]}
+            onPress={() => state.ownerId && onOpenProfile?.(state.ownerId)}
+          >
+            <Avatar
+              name={state.name}
+              role={state.role}
+              profilePicture={state.profilePicture}
+            />
+            <View style={styles.flex}>
+              <Text style={styles.postName}>{state.name}</Text>
+              <Text
+                style={[styles.postMeta, { color: colors.roles[state.role] }]}
+              >
+                Posted {state.time} · {roleInitial(state.role)} {state.role}
+              </Text>
+              <Text style={styles.postTypeLabel}>{state.postLabel}</Text>
+            </View>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Post options"
+            disabled={managing}
+            style={styles.moreButton}
+            onPress={() => setMenuOpen(value => !value)}
+          >
+            <Text style={styles.more}>•••</Text>
+          </Pressable>
+        </View>
+        {menuOpen ? (
+          <View style={styles.actionMenu}>
+            {owner ? (
+              state.postId ? (
+                <OwnerActions
+                  token={token}
+                  postId={state.postId}
+                  visibility={state.visibility}
+                  onBusy={setManaging}
+                  onSaved={value => {
+                    setState(current => ({ ...current, visibility: value }));
+                    setMenuOpen(false);
+                  }}
+                />
+              ) : (
+                <Text style={styles.mutedText}>Post options unavailable.</Text>
+              )
+            ) : (
+              <Pressable onPress={report}>
+                <Text style={styles.menuAction}>Report</Text>
+              </Pressable>
+            )}
+            <TextInput
+              style={styles.tagInput}
+              placeholder="User ID to tag"
+              value={tagTarget}
+              onChangeText={setTagTarget}
+              placeholderTextColor="#98A2B3"
+            />
+            <Pressable disabled={managing} onPress={tag}>
+              <Text style={styles.menuAction}>Tag</Text>
+            </Pressable>
+          </View>
+        ) : null}
+        <LinkedPostText text={state.text} />
+        {state.mediaFilename && state.contentType === 'picture' ? (
+          <Pressable
+            onPress={() => setImageOpen(true)}
+            accessibilityRole="button"
+            accessibilityLabel="Open shared Thinkers photo"
+          >
+            <Image
+              source={{ uri: mediaUrl(state.mediaFilename) }}
+              style={styles.remoteImage}
+              resizeMode="cover"
+              accessibilityLabel="Shared Thinkers photo"
+            />
+          </Pressable>
+        ) : null}
+        {state.mediaFilename && state.contentType === 'video' ? (
+          <Video
+            source={{ uri: mediaUrl(state.mediaFilename) }}
+            style={styles.remoteVideo}
+            controls
+            resizeMode="contain"
+          />
+        ) : null}
+        {state.mediaFilename && state.contentType === 'audio' ? (
+          <Video
+            source={{ uri: mediaUrl(state.mediaFilename) }}
+            style={styles.audioPlayer}
+            controls
+          />
+        ) : null}
+        {state.type === 'Blog' && !state.mediaFilename && (
+          <View style={styles.blogPreview}>
+            <Text style={styles.blogTitle}>Blog article</Text>
+            <Text style={styles.blogText}>
+              Read the full article in Thinkers.
+            </Text>
+          </View>
+        )}
+        <View style={styles.actionRow}>
+          <Pressable onPress={() => act('salute')}>
+            <Text
+              style={[styles.action, state.saluted && { color: colors.action }]}
+            >
+              ♡ Salute {state.salutes || 0}
+            </Text>
+          </Pressable>
+          <Pressable onPress={() => act('hate')}>
+            <Text
+              style={[styles.action, state.hated && { color: colors.danger }]}
+            >
+              ☹ Hate {state.hates || 0}
+            </Text>
+          </Pressable>
+          <Pressable onPress={toggleComments}>
+            <Text style={styles.action}>
+              ◌ Compliment {Math.max(comments.length, state.compliments || 0)}
+            </Text>
+          </Pressable>
+          <View style={[styles.spreadAction]}>
+            <Pressable onPress={() => act('spread')}>
+              <Text
+                style={[
+                  styles.action,
+                  state.spread && { color: colors.primary },
+                ]}
+              >
+                ↗ Spread
+              </Text>
+            </Pressable>
+            <Pressable onPress={() => setActionUsersOpen(true)}>
+              <Text style={styles.actionCount}>{state.spreads || 0}</Text>
+            </Pressable>
+          </View>
+          <Pressable onPress={() => act('save')}>
+            <Text
+              style={[styles.action, state.saved && { color: colors.primary }]}
+            >
+              ▱ Save {state.saves || 0}
+            </Text>
+          </Pressable>
+        </View>
+        {commentOpen ? (
+          <View style={styles.commentBox}>
+            <TextInput
+              style={styles.commentInput}
+              placeholder="Write a compliment..."
+              value={commentText}
+              onChangeText={setCommentText}
+              placeholderTextColor="#98A2B3"
+            />
+            <Pressable style={styles.commentButton} onPress={submitComment}>
+              <Text style={styles.commentButtonText}>Post</Text>
+            </Pressable>
+            <RequestState state={discussion} subject="compliments" />
+            {comments.slice(0, 3).map((comment, commentIndex) => (
+              <Text
+                key={comment._id || commentIndex}
+                style={styles.commentText}
+              >
+                <Text style={styles.commentAuthor}>
+                  {comment.user?.fullName ||
+                    comment.user?.username ||
+                    'Thinkers member'}
+                  :{' '}
+                </Text>
+                {comment.reply}
+              </Text>
+            ))}
+          </View>
+        ) : null}
+      </View>
+      <ActionUsersModal
+        visible={actionUsersOpen}
+        postId={state.postId}
+        token={token}
+        action="spread"
+        onClose={() => setActionUsersOpen(false)}
+        onOpenProfile={onOpenProfile}
+      />
+      <MediaViewer
+        visible={imageOpen}
+        uri={state.mediaFilename ? mediaUrl(state.mediaFilename) : ''}
+        onClose={() => setImageOpen(false)}
+      />
+    </>
+  );
 }
 
-// Legacy visual reference retained while the live search implementation is exercised.
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-function SearchScreenLegacy({role}: {role: Role}) { const [query, setQuery] = useState(''); return <ScrollView contentContainerStyle={styles.screenPad}><Text style={styles.screenHeading}>Search</Text><Text style={styles.screenSubheading}>Find people, ideas, and media across Thinkers.</Text><TextInput style={styles.searchInput} placeholder="Search..." value={query} onChangeText={setQuery} /><Text style={styles.fieldLabel}>Role</Text><View style={styles.chipRow}>{['All', ...roles].map(item => <Text key={item} style={[styles.chip, item === role && {backgroundColor: `${colors.roles[role]}22`, color: colors.roles[role]}]}>{item}</Text>)}</View><Text style={styles.fieldLabel}>Content type</Text><View style={styles.chipRow}>{['People', 'Blog', 'Article', 'Video', 'Photo', 'Audio'].map(item => <Text key={item} style={styles.chip}>{item}</Text>)}</View><Text style={styles.fieldLabel}>Area of interest</Text><View style={styles.filterCard}><Text style={styles.filterText}>Technology</Text><Text style={styles.filterText}>Health & Medicine</Text><Text style={styles.filterText}>Education</Text><Text style={styles.filterText}>Finance & Economics</Text><Text style={styles.filterText}>Environment & Sustainability</Text></View><Text style={styles.sectionTitle}>Recent results</Text><View style={styles.card}><Text style={styles.postName}>{query ? `Results for “${query}”` : 'Start searching'}</Text><Text style={styles.mutedText}>People, projects, blogs, videos, photos, and audio will appear here.</Text></View></ScrollView>; }
-
-function SearchScreen({role, token, onOpenProfile}: {role: Role; token: string; onOpenProfile: (id: string) => void}) {
-  const [query, setQuery] = useState('');
-  const [selectedRole, setSelectedRole] = useState('all');
-  const [results, setResults] = useState<Array<{user_id: string; username: string; fullName: string; user_role: string; profilePicture?: string | null}>>([]);
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      searchUsers(token, query, selectedRole).then(async response => { const users = (response.users || []) as Array<{user_id: string; username: string; fullName: string; user_role: string; profilePicture?: string | null}>; const enriched = await Promise.all(users.map(async user => { if (user.profilePicture) return user; try { const detail = await getUserDetail(token, user.user_id); return {...user, profilePicture: detail.user?.profilePicture}; } catch { return user; } })); setResults(enriched); }).catch(() => setResults([]));
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [query, token, selectedRole]);
-  return <ScrollView contentContainerStyle={styles.screenPad}><Text style={styles.screenHeading}>Search</Text><Text style={styles.screenSubheading}>Find people, ideas, and media across Thinkers.</Text><TextInput style={styles.searchInput} placeholder="Search people..." value={query} onChangeText={setQuery} /><Text style={styles.fieldLabel}>Role</Text><View style={styles.chipRow}>{['All', ...roles].map(item => <Pressable key={item} onPress={() => setSelectedRole(item === 'All' ? 'all' : item)}><Text style={[styles.chip, (item === 'All' ? selectedRole === 'all' : selectedRole === item) && {backgroundColor: `${colors.roles[role]}22`, color: colors.roles[role]}]}>{item}</Text></Pressable>)}</View><Text style={styles.sectionTitle}>People</Text>{results.length ? results.map(item => <Pressable key={item.user_id} style={styles.card} onPress={() => onOpenProfile(item.user_id)}><Avatar name={item.fullName || 'Thinkers member'} role={roles.includes(item.user_role as Role) ? item.user_role as Role : 'Socializer'} profilePicture={item.profilePicture} /><View style={styles.searchResultText}><Text style={styles.postName}>{item.fullName || 'Thinkers member'}</Text><Text style={styles.mutedText}>{roleInitial(item.user_role as Role)} {item.user_role}</Text></View></Pressable>) : <View style={styles.card}><Text style={styles.postName}>{query ? 'No people found' : 'Start searching'}</Text><Text style={styles.mutedText}>Search results are loaded from the Thinkers API.</Text></View>}</ScrollView>;
+function SearchScreen({
+  role,
+  token,
+  onOpenProfile,
+}: {
+  role: Role;
+  token: string;
+  onOpenProfile: (id: string) => void;
+}) {
+  const [query, setQuery] = useRouteState('query', '');
+  const [selectedRole, setSelectedRole] = useRouteState('role', 'all');
+  const request = useResource(
+    JSON.stringify([query, selectedRole]),
+    async () => {
+      const response = await searchUsers(token, query, selectedRole);
+      return Promise.all(
+        response.users.map(async user => {
+          if (user.profilePicture) return user;
+          try {
+            const detail = await getUserDetail(token, user.user_id);
+            return { ...user, profilePicture: detail.user?.profilePicture };
+          } catch {
+            return user;
+          }
+        }),
+      );
+    },
+    300,
+  );
+  const results = request.data || [];
+  return (
+    <RouteScroll contentContainerStyle={styles.screenPad}>
+      <Text style={styles.screenHeading}>Search</Text>
+      <Text style={styles.screenSubheading}>
+        Find people, ideas, and media across Thinkers.
+      </Text>
+      <TextInput
+        style={styles.searchInput}
+        placeholder="Search people..."
+        value={query}
+        onChangeText={setQuery}
+      />
+      <Text style={styles.fieldLabel}>Role</Text>
+      <View style={styles.chipRow}>
+        {['All', ...roles].map(item => (
+          <Pressable
+            key={item}
+            onPress={() => setSelectedRole(item === 'All' ? 'all' : item)}
+          >
+            <Text
+              style={[
+                styles.chip,
+                (item === 'All'
+                  ? selectedRole === 'all'
+                  : selectedRole === item) && {
+                  backgroundColor: `${colors.roles[role]}22`,
+                  color: colors.roles[role],
+                },
+              ]}
+            >
+              {item}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+      <Text style={styles.sectionTitle}>People</Text>
+      <RequestState state={request} subject="search results" />
+      {request.data &&
+        (results.length ? (
+          results.map(item => (
+            <Pressable
+              key={item.user_id}
+              style={styles.card}
+              onPress={() => onOpenProfile(item.user_id)}
+            >
+              <Avatar
+                name={item.fullName || 'Thinkers member'}
+                role={
+                  roles.includes(item.user_role as Role)
+                    ? (item.user_role as Role)
+                    : 'Socializer'
+                }
+                profilePicture={item.profilePicture}
+              />
+              <View style={styles.searchResultText}>
+                <Text style={styles.postName}>
+                  {item.fullName || 'Thinkers member'}
+                </Text>
+                <Text style={styles.mutedText}>
+                  {roleInitial(item.user_role as Role)} {item.user_role}
+                </Text>
+              </View>
+            </Pressable>
+          ))
+        ) : (
+          <View style={styles.card}>
+            <Text style={styles.postName}>
+              {query ? 'No people found' : 'Start searching'}
+            </Text>
+            <Text style={styles.mutedText}>
+              Search results are loaded from the Thinkers API.
+            </Text>
+          </View>
+        ))}
+    </RouteScroll>
+  );
 }
 
-function roleInitial(role?: Role | string) { return String(role || 'Socializer').toLowerCase().startsWith('research') ? 'R' : String(role || '').toLowerCase().startsWith('invest') ? 'I' : 'S'; }
-function Avatar({name, role, profilePicture, small = false}: {name: string; role: Role; profilePicture?: string | null; small?: boolean}) {
+function roleInitial(role?: Role | string) {
+  return String(role || 'Socializer')
+    .toLowerCase()
+    .startsWith('research')
+    ? 'R'
+    : String(role || '')
+        .toLowerCase()
+        .startsWith('invest')
+    ? 'I'
+    : 'S';
+}
+function Avatar({
+  name,
+  role,
+  profilePicture,
+  small = false,
+}: {
+  name: string;
+  role: Role;
+  profilePicture?: string | null;
+  small?: boolean;
+}) {
   const color = colors.roles[role] || colors.roles.Socializer;
-  return <View style={[small ? styles.profileAvatarSmall : styles.avatar, {backgroundColor: `${color}22`, borderColor: color}, profilePicture ? styles.avatarRing : styles.avatarNoRing]}>{profilePicture ? <Image accessibilityLabel={name} source={{uri: mediaUrl(profilePicture)}} style={small ? styles.avatarImageSmall : styles.avatarImage} /> : <Text style={[styles.avatarText, {color}]}>{roleInitial(role)}</Text>}</View>;
+  return (
+    <View
+      style={[
+        small ? styles.profileAvatarSmall : styles.avatar,
+        { backgroundColor: `${color}22`, borderColor: color },
+        profilePicture ? styles.avatarRing : styles.avatarNoRing,
+      ]}
+    >
+      {profilePicture ? (
+        <Image
+          accessibilityLabel={name}
+          source={{ uri: mediaUrl(profilePicture) }}
+          style={small ? styles.avatarImageSmall : styles.avatarImage}
+        />
+      ) : (
+        <Text style={[styles.avatarText, { color }]}>{roleInitial(role)}</Text>
+      )}
+    </View>
+  );
 }
 
-function CreateScreen({ token, userId }: { token: string; userId: string }) {
+function CreateScreen({
+  token,
+  userId,
+  onPublish,
+}: {
+  token: string;
+  userId: string;
+  onPublish: () => void;
+}) {
   const [type, setType] = useState('Text');
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
@@ -422,17 +1684,24 @@ function CreateScreen({ token, userId }: { token: string; userId: string }) {
   >([]);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    AsyncStorage.getItem('@thinkersocial/drafts')
+    AsyncStorage.getItem('@thinkersocial/drafts/' + userId)
       .then(value => {
         if (value) setDrafts(JSON.parse(value));
       })
       .catch(() => undefined);
-  }, []);
+  }, [userId]);
   const saveDraft = async () => {
     const next = [...drafts, { title, content, type }];
-    setDrafts(next);
-    await AsyncStorage.setItem('@thinkersocial/drafts', JSON.stringify(next));
-    Alert.alert('Draft saved', 'Your draft is available in Drafts.');
+    try {
+      await AsyncStorage.setItem(
+        '@thinkersocial/drafts/' + userId,
+        JSON.stringify(next),
+      );
+      setDrafts(next);
+      Alert.alert('Draft saved', 'Your draft is available in Drafts.');
+    } catch {
+      Alert.alert('Draft could not be saved', 'Please try again.');
+    }
   };
   const publish = async () => {
     if (type !== 'Text' || busy) return;
@@ -443,6 +1712,7 @@ function CreateScreen({ token, userId }: { token: string; userId: string }) {
     setBusy(true);
     try {
       await createPost(token, userId, content.trim(), title.trim());
+      onPublish();
       Alert.alert('Published', 'Your post was published to ThinkerSocial.');
       setTitle('');
       setContent('');
@@ -545,8 +1815,17 @@ function LiveMessagesScreen({
   token: string;
   userId: string;
 }) {
-  const { contacts, current, thread, canSend, select, edit, send, reload } =
-    useMessageThreads(token, userId);
+  const {
+    contactState,
+    contacts,
+    current,
+    thread,
+    canSend,
+    select,
+    edit,
+    send,
+    reload,
+  } = useMessageThreads(token, userId);
   const recipient = current?.fullName || current?.username;
   return (
     <View style={styles.flex}>
@@ -558,48 +1837,53 @@ function LiveMessagesScreen({
         <Text style={styles.screenSubheading}>
           Conversations and online presence from Thinkers.
         </Text>
-        {contacts.length ? (
-          contacts.map(contact => {
-            const selected = current?.id === contact.id;
-            return (
-              <Pressable
-                key={contact.id}
-                accessibilityRole="button"
-                accessibilityState={{ selected }}
-                accessibilityLabel={
-                  'Chat with ' + (contact.fullName || contact.username)
-                }
-                style={[styles.messageRow, selected && styles.selectedContact]}
-                onPress={() => select(contact.id)}
-              >
-                <View style={styles.avatar}>
-                  <Text style={styles.avatarText}>
-                    {(contact.fullName || contact.username || '?')[0]}
-                  </Text>
-                  {contact.isOnline && <View style={styles.onlineDot} />}
-                </View>
-                <View style={styles.flex}>
-                  <Text style={styles.postName}>
-                    {contact.fullName || contact.username}
-                  </Text>
-                  <Text style={styles.mutedText}>
-                    @{contact.username}{' '}
-                    {contact.unreadCount
-                      ? '· ' + contact.unreadCount + ' unread'
-                      : ''}
-                  </Text>
-                </View>
-              </Pressable>
-            );
-          })
-        ) : (
-          <View style={styles.emptyState}>
-            <Text style={styles.emptyTitle}>No conversations yet</Text>
-            <Text style={styles.mutedText}>
-              Follow or message a Thinkers member to start a conversation.
-            </Text>
-          </View>
-        )}
+        <RequestState state={contactState} subject="contacts" />
+        {contactState.data &&
+          (contacts.length ? (
+            contacts.map(contact => {
+              const selected = current?.id === contact.id;
+              return (
+                <Pressable
+                  key={contact.id}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected }}
+                  accessibilityLabel={
+                    'Chat with ' + (contact.fullName || contact.username)
+                  }
+                  style={[
+                    styles.messageRow,
+                    selected && styles.selectedContact,
+                  ]}
+                  onPress={() => select(contact.id)}
+                >
+                  <View style={styles.avatar}>
+                    <Text style={styles.avatarText}>
+                      {(contact.fullName || contact.username || '?')[0]}
+                    </Text>
+                    {contact.isOnline && <View style={styles.onlineDot} />}
+                  </View>
+                  <View style={styles.flex}>
+                    <Text style={styles.postName}>
+                      {contact.fullName || contact.username}
+                    </Text>
+                    <Text style={styles.mutedText}>
+                      @{contact.username}{' '}
+                      {contact.unreadCount
+                        ? '· ' + contact.unreadCount + ' unread'
+                        : ''}
+                    </Text>
+                  </View>
+                </Pressable>
+              );
+            })
+          ) : (
+            <View style={styles.emptyState}>
+              <Text style={styles.emptyTitle}>No conversations yet</Text>
+              <Text style={styles.mutedText}>
+                Follow or message a Thinkers member to start a conversation.
+              </Text>
+            </View>
+          ))}
         {current && (
           <View key={current.id}>
             {thread.loading && (
@@ -607,6 +1891,9 @@ function LiveMessagesScreen({
                 color={colors.primary}
                 accessibilityLabel="Loading conversation"
               />
+            )}
+            {thread.private && (
+              <Text style={styles.infoText}>This conversation is private.</Text>
             )}
             {thread.historyError && (
               <View style={styles.infoBox}>
@@ -695,85 +1982,399 @@ function LiveNotificationsScreen({
   token: string;
   userId: string;
 }) {
-  const [items, setItems] = useState<
-    Array<{
-      _id?: string;
-      title?: string;
-      message?: string;
-      actorDetail?: { fullName?: string };
-    }>
-  >([]);
-  useEffect(() => {
-    getNotifications(token, userId)
-      .then(response => setItems(response.data || []))
-      .catch(() => setItems([]));
-  }, [token, userId]);
+  const request = useResource(
+    userId,
+    async () => (await getNotifications(token, userId)).data,
+  );
+  const items = request.data || [];
   return (
-    <ScrollView contentContainerStyle={styles.screenPad}>
+    <RouteScroll contentContainerStyle={styles.screenPad}>
       <Text style={styles.screenHeading}>Notifications</Text>
       <Text style={styles.screenSubheading}>
         Live activity from your Thinkers account.
       </Text>
-      {items.length ? (
-        items.map((item, index) => (
-          <View
-            key={item._id || `${item.title}-${index}`}
-            style={styles.notificationRow}
-          >
-            <Text style={styles.notificationIcon}>◌</Text>
-            <View style={styles.flex}>
-              <Text style={styles.postName}>
-                {item.title || item.message || 'New Thinkers activity'}
-              </Text>
-              <Text style={styles.mutedText}>
-                {item.actorDetail?.fullName || 'Thinkers'} sent an update
-              </Text>
+      <RequestState state={request} subject="notifications" />
+      {request.data &&
+        (items.length ? (
+          items.map((item, index) => (
+            <View
+              key={item._id || `${item.title}-${index}`}
+              style={styles.notificationRow}
+            >
+              <Text style={styles.notificationIcon}>◌</Text>
+              <View style={styles.flex}>
+                <Text style={styles.postName}>
+                  {item.title || item.message || 'New Thinkers activity'}
+                </Text>
+                <Text style={styles.mutedText}>
+                  {item.actorDetail?.fullName || 'Thinkers'} sent an update
+                </Text>
+              </View>
+              <View style={styles.unreadDot} />
             </View>
-            <View style={styles.unreadDot} />
+          ))
+        ) : (
+          <View style={styles.emptyState}>
+            <Text style={styles.emptyTitle}>You’re all caught up</Text>
+            <Text style={styles.mutedText}>New activity will appear here.</Text>
           </View>
-        ))
-      ) : (
-        <View style={styles.emptyState}>
-          <Text style={styles.emptyTitle}>You’re all caught up</Text>
-          <Text style={styles.mutedText}>New activity will appear here.</Text>
-        </View>
-      )}
-    </ScrollView>
+        ))}
+    </RouteScroll>
   );
 }
 
-function LiveProfileScreen({role, username, token, userId, ownUserId, onNavigate, onOpenProfilePosts, onOpenProfileCollection}: {role: Role; username: string; token: string; userId: string; ownUserId: string; onNavigate: (screen: Screen) => void; onOpenProfilePosts: (id: string) => void; onOpenProfileCollection: (id: string, section: string) => void}) {
-  const [counts, setCounts] = useState<Record<string, number>>({});
-  const [profileData, setProfileData] = useState<Record<string, unknown>>({});
-  const [person, setPerson] = useState<{name: string; role: Role; picture?: string | null}>({name: username, role});
-  const [following, setFollowing] = useState(false);
+function LiveProfileScreen({
+  role,
+  username,
+  token,
+  userId,
+  ownUserId,
+  onNavigate,
+  onOpenProfilePosts,
+  onOpenProfileCollection,
+}: {
+  role: Role;
+  username: string;
+  token: string;
+  userId: string;
+  ownUserId: string;
+  onNavigate: (screen: Screen) => void;
+  onOpenProfilePosts: (id: string) => void;
+  onOpenProfileCollection: (id: string, section: string) => void;
+}) {
   const own = userId === ownUserId;
-  useEffect(() => { setProfileData({}); Promise.all([getStats(token, userId), getUserDetail(token, userId, ownUserId), getProfile(token, userId)]).then(([stats, detail, profile]) => { setCounts(stats.counts || {}); setProfileData(profile.data || profile.profile || {}); const u = detail.user; if (u) setPerson({name: u.fullName || u.username || username, role: roles.includes((u.user_role || u.role) as Role) ? (u.user_role || u.role) as Role : role, picture: u.profilePicture}); }).catch(() => undefined); if (!own) getFollowStatus(token, ownUserId, userId).then(result => setFollowing(Boolean(result.isFollowing))).catch(() => undefined); }, [token, userId, ownUserId, own, role, username]);
-  useEffect(() => {
-    setPerson({name: own ? username : 'Loading profile…', role: own ? role : 'Socializer'});
-    getStats(token, userId).then(stats => setCounts(stats.counts || (stats as any).data?.counts || {})).catch(() => setCounts({}));
-    getProfile(token, userId).then(profile => setProfileData(profile.data || profile.profile || {})).catch(() => setProfileData({}));
-    getUserDetail(token, userId, ownUserId).then(detail => {
-      const u = detail.user;
-      if (u) setPerson({name: u.fullName || (own ? u.username : 'Thinkers member') || (own ? username : 'Thinkers member'), role: roles.includes((u.user_role || u.role) as Role) ? (u.user_role || u.role) as Role : (own ? role : 'Socializer'), picture: u.profilePicture});
-    }).catch(() => undefined);
-  }, [token, userId, ownUserId, own, username, role]);
-  const openSection = (label: string) => { if (label === 'Posts') onOpenProfilePosts(userId); else onOpenProfileCollection(userId, label); };
-  const follow = async () => { try { const result = await toggleFollow(token, ownUserId, userId); setFollowing(Boolean(result.isFollowing ?? !following)); } catch (error) { Alert.alert('Follow failed', error instanceof Error ? error.message : 'Please try again.'); } };
-  const visibleProfileFields = Object.entries(profileData).filter(([label, value]) => !isHiddenProfileField(String(label)) && (own || !isUsernameField(String(label))) && (typeof value === 'string' || typeof value === 'number')).slice(0, 8);
-  return <ScrollView contentContainerStyle={styles.screenPad}><View style={styles.profileHero}><View style={[styles.profileAvatar, {borderColor: colors.roles[person.role]}]}>{person.picture ? <Image source={{uri: mediaUrl(person.picture)}} style={styles.profileAvatarImage} /> : <Text style={styles.profileAvatarText}>{roleInitial(person.role)}</Text>}</View><Text style={styles.screenHeading}>{person.name}</Text><Text style={[styles.roleBadgeText, {color: colors.roles[person.role]}]}>{roleInitial(person.role)} · {person.role}</Text><Text style={styles.mutedText}>{roleCopy[person.role].tagline}</Text>{own ? <Pressable style={styles.secondaryButton} onPress={() => onNavigate('profileEdit')}><Text style={styles.secondaryButtonText}>Edit profile</Text></Pressable> : <Pressable style={styles.primaryButton} onPress={follow}><Text style={styles.primaryButtonText}>{following ? 'Following' : 'Follow'}</Text></Pressable>}</View><RoleProfileTabs token={token} userId={userId} role={person.role} hideUsername={!own} />{visibleProfileFields.length ? <View style={styles.profileDataCard}><Text style={styles.sectionTitle}>Profile data</Text>{visibleProfileFields.map(([label, value]) => <View key={label} style={styles.profileDataRow}><Text style={styles.profileDataLabel}>{label}</Text><ProfileValue label={String(label)} value={String(value)} /></View>)}</View> : null}<Text style={styles.sectionTitle}>{own ? 'Your profile' : `${person.name}'s profile`}</Text><View style={styles.profileGrid}>{[['Posts', 'posts'], ['Followings', 'followings'], ['Followers', 'followers'], ['Friends', 'friends'], ['Blogs', 'blogs'], ['Photos', 'photos'], ['Audio', 'audios'], ['Videos', 'videos'], ['Tags', 'tags'], ['Saved', 'saved']].map(([label, key]) => <Pressable key={label} style={styles.profileItem} onPress={() => openSection(label)}><Text style={styles.profileItemIcon}>◌</Text><Text style={styles.profileItemText}>{label}</Text><Text style={styles.mutedText}>{counts[key] || 0}</Text></Pressable>)}</View>{own ? <Pressable style={styles.secondaryButton} onPress={() => onNavigate('settings')}><Text style={styles.secondaryButtonText}>Settings and privacy</Text></Pressable> : null}</ScrollView>;
+  const [followOverride, setFollowing] = useState<boolean>();
+  const followState = useResource(
+    userId,
+    async () => (await getFollowStatus(token, ownUserId, userId)).isFollowing,
+    0,
+    !own,
+  );
+  const following = followOverride ?? followState.data;
+  const profile = useResource(
+    userId,
+    async () => (await getUserDetail(token, userId, ownUserId)).user,
+  );
+  const statistics = useResource(userId, async () => {
+    const stats = await getStats(token, userId);
+    return (
+      stats.counts ||
+      (stats as { data?: { counts: Record<string, number> } }).data?.counts
+    );
+  });
+  const counts = statistics.data;
+  const u = profile.data;
+  if (!u) return <RequestState state={profile} subject="profile" />;
+  const userRole = (u.user_role || u.role) as Role;
+  const person = {
+    name: u.fullName || (own ? u.username || username : 'Thinkers member'),
+    picture: u.profilePicture,
+    role: roles.includes(userRole)
+      ? userRole
+      : ((own ? role : 'Socializer') as Role),
+  };
+  const openSection = (label: string) => {
+    if (label === 'Posts') onOpenProfilePosts(userId);
+    else onOpenProfileCollection(userId, label);
+  };
+  const follow = async () => {
+    try {
+      const result = await toggleFollow(token, ownUserId, userId);
+      setFollowing(Boolean(result.isFollowing ?? !following));
+    } catch (error) {
+      Alert.alert(
+        'Follow failed',
+        error instanceof Error ? error.message : 'Please try again.',
+      );
+    }
+  };
+  return (
+    <RouteScroll contentContainerStyle={styles.screenPad}>
+      <View style={styles.profileHero}>
+        <View
+          style={[
+            styles.profileAvatar,
+            { borderColor: colors.roles[person.role] },
+          ]}
+        >
+          {person.picture ? (
+            <Image
+              source={{ uri: mediaUrl(person.picture) }}
+              style={styles.profileAvatarImage}
+            />
+          ) : (
+            <Text style={styles.profileAvatarText}>
+              {roleInitial(person.role)}
+            </Text>
+          )}
+        </View>
+        <Text style={styles.screenHeading}>{person.name}</Text>
+        <Text
+          style={[styles.roleBadgeText, { color: colors.roles[person.role] }]}
+        >
+          {roleInitial(person.role)} · {person.role}
+        </Text>
+        <Text style={styles.mutedText}>{roleCopy[person.role].tagline}</Text>
+        {own ? (
+          <Pressable
+            style={styles.secondaryButton}
+            onPress={() => onNavigate('profileEdit')}
+          >
+            <Text style={styles.secondaryButtonText}>Edit profile</Text>
+          </Pressable>
+        ) : followState.data === undefined ? (
+          <RequestState state={followState} subject="follow status" />
+        ) : (
+          <Pressable style={styles.primaryButton} onPress={follow}>
+            <Text style={styles.primaryButtonText}>
+              {following ? 'Following' : 'Follow'}
+            </Text>
+          </Pressable>
+        )}
+      </View>
+      <RoleProfileTabs
+        token={token}
+        userId={userId}
+        role={person.role}
+        hideUsername={!own}
+      />
+      <RequestState state={statistics} subject="profile counts" />
+      <Text style={styles.sectionTitle}>
+        {own ? 'Your profile' : `${person.name}'s profile`}
+      </Text>
+      <View style={styles.profileGrid}>
+        {[
+          ['Posts', 'posts'],
+          ['Followings', 'followings'],
+          ['Followers', 'followers'],
+          ['Friends', 'friends'],
+          ['Blogs', 'blogs'],
+          ['Photos', 'photos'],
+          ['Audio', 'audios'],
+          ['Videos', 'videos'],
+          ['Tags', 'tags'],
+          ['Saved', 'saved'],
+        ].map(([label, key]) => (
+          <Pressable
+            key={label}
+            style={styles.profileItem}
+            onPress={() => openSection(label)}
+          >
+            <Text style={styles.profileItemIcon}>◌</Text>
+            <Text style={styles.profileItemText}>{label}</Text>
+            <Text style={styles.mutedText}>
+              {counts ? counts[key] ?? 0 : '—'}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+      {own ? (
+        <Pressable
+          style={styles.secondaryButton}
+          onPress={() => onNavigate('settings')}
+        >
+          <Text style={styles.secondaryButtonText}>Settings and privacy</Text>
+        </Pressable>
+      ) : null}
+    </RouteScroll>
+  );
 }
 
-const profileTabsForRole = (role: Role): Array<{key: string; label: string}> => [{key: 'overview', label: 'Overview'}, {key: 'personalInfo', label: 'Personal Information'}, {key: 'professionalInfo', label: 'Professional Information'}, ...(role === 'Researcher' ? [{key: 'entrepreneurStartup', label: 'Entrepreneur / Startup'}, {key: 'productProcessInfo', label: 'Product / Process'}, {key: 'capitalRaiseOverview', label: 'Capital Raise Overview'}, {key: 'researcherInfo', label: 'Researcher Information'}] : role === 'Investor' ? [{key: 'investorInfo', label: 'Investor Information'}, {key: 'investmentOverview', label: 'Investment Overview'}, {key: 'researcherInfo', label: 'Researcher Information'}] : [])];
+const profileTabsForRole = (
+  role: Role,
+): Array<{ key: string; label: string }> => [
+  { key: 'overview', label: 'Overview' },
+  { key: 'personalInfo', label: 'Personal Information' },
+  { key: 'professionalInfo', label: 'Professional Information' },
+  ...(role === 'Researcher'
+    ? [
+        { key: 'entrepreneurStartup', label: 'Entrepreneur / Startup' },
+        { key: 'productProcessInfo', label: 'Product / Process' },
+        { key: 'capitalRaiseOverview', label: 'Capital Raise Overview' },
+        { key: 'researcherInfo', label: 'Researcher Information' },
+      ]
+    : role === 'Investor'
+    ? [
+        { key: 'investorInfo', label: 'Investor Information' },
+        { key: 'investmentOverview', label: 'Investment Overview' },
+        { key: 'researcherInfo', label: 'Researcher Information' },
+      ]
+    : []),
+];
 
-function isHiddenProfileField(path: string): boolean { const key = path.split('.').pop()?.replace(/\[\d+\]/g, '').toLowerCase() || ''; return key === 'id' || key === '_id' || key === 'userid' || key === 'user_id' || key === 'profileid' || key === 'profile_id'; }
-function profileFieldLabel(path: string): string { return path.split('.').pop()?.replace(/\[(\d+)\]/g, ' $1').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, value => value.toUpperCase()) || path; }
-function profileLeaves(value: unknown, path = '', hideUsername = false): Array<{path: string; label: string; value: string}> { if (value === null || value === undefined) return []; if (Array.isArray(value)) return value.flatMap((item, index) => profileLeaves(item, `${path}[${index}]`, hideUsername)); if (typeof value === 'object') return Object.entries(value as Record<string, unknown>).flatMap(([key, item]) => profileLeaves(item, path ? `${path}.${key}` : key, hideUsername)); return isHiddenProfileField(path) || (hideUsername && isUsernameField(path)) ? [] : [{path, label: profileFieldLabel(path), value: String(value)}]; }
-function updateProfilePath(source: Record<string, unknown>, path: string, value: string): Record<string, unknown> { const next = JSON.parse(JSON.stringify(source)); const parts = path.replace(/\[(\d+)\]/g, '.$1').split('.').filter(Boolean); let cursor: any = next; parts.forEach((part, index) => { if (index === parts.length - 1) cursor[part] = value; else cursor = cursor[part]; }); return next; }
+function isHiddenProfileField(path: string): boolean {
+  const key =
+    path
+      .split('.')
+      .pop()
+      ?.replace(/\[\d+\]/g, '')
+      .toLowerCase() || '';
+  return (
+    key === 'id' ||
+    key === '_id' ||
+    key === 'userid' ||
+    key === 'user_id' ||
+    key === 'profileid' ||
+    key === 'profile_id'
+  );
+}
+function profileFieldLabel(path: string): string {
+  return (
+    path
+      .split('.')
+      .pop()
+      ?.replace(/\[(\d+)\]/g, ' $1')
+      .replace(/([a-z])([A-Z])/g, '$1 $2')
+      .replace(/^./, value => value.toUpperCase()) || path
+  );
+}
+function profileLeaves(
+  value: unknown,
+  path = '',
+  hideUsername = false,
+): Array<{ path: string; label: string; value: string }> {
+  if (value === null || value === undefined) return [];
+  if (Array.isArray(value))
+    return value.flatMap((item, index) =>
+      profileLeaves(item, `${path}[${index}]`, hideUsername),
+    );
+  if (typeof value === 'object')
+    return Object.entries(value as Record<string, unknown>).flatMap(
+      ([key, item]) =>
+        profileLeaves(item, path ? `${path}.${key}` : key, hideUsername),
+    );
+  return isHiddenProfileField(path) || (hideUsername && isUsernameField(path))
+    ? []
+    : [{ path, label: profileFieldLabel(path), value: String(value) }];
+}
+function updateProfilePath(
+  source: Record<string, unknown>,
+  path: string,
+  value: string,
+): Record<string, unknown> {
+  const next = JSON.parse(JSON.stringify(source));
+  const parts = path
+    .replace(/\[(\d+)\]/g, '.$1')
+    .split('.')
+    .filter(Boolean);
+  let cursor: any = next;
+  parts.forEach((part, index) => {
+    if (index === parts.length - 1) cursor[part] = value;
+    else cursor = cursor[part];
+  });
+  return next;
+}
 
-function ProfileTabData({data, editable, hideUsername = false, onChange}: {data: Record<string, unknown>; editable: boolean; hideUsername?: boolean; onChange?: (data: Record<string, unknown>) => void}) { const leaves = profileLeaves(data, '', hideUsername); return <View style={styles.profileTabData}>{leaves.length ? leaves.map(field => <View key={field.path} style={styles.profileFieldBlock}><Text style={styles.profileDataLabel}>{field.label}</Text>{editable && !isUsernameField(field.path) && !['role','fullName'].includes(field.path) ? <><ProfileValue label={field.label} value={field.value} /><TextInput style={styles.profileFieldInput} value={field.value} onChangeText={value => onChange?.(updateProfilePath(data, field.path, value))} multiline /></> : <ProfileValue label={field.label} value={field.value} />}</View>) : <Text style={styles.mutedText}>No profile information has been added for this section.</Text>}</View>; }
+function ProfileTabData({
+  data,
+  editable,
+  hideUsername = false,
+  onChange,
+}: {
+  data: Record<string, unknown>;
+  editable: boolean;
+  hideUsername?: boolean;
+  onChange?: (data: Record<string, unknown>) => void;
+}) {
+  const leaves = profileLeaves(data, '', hideUsername);
+  return (
+    <View style={styles.profileTabData}>
+      {leaves.length ? (
+        leaves.map(field => (
+          <View key={field.path} style={styles.profileFieldBlock}>
+            <Text style={styles.profileDataLabel}>{field.label}</Text>
+            {editable &&
+            !isUsernameField(field.path) &&
+            !['role', 'fullName'].includes(field.path) ? (
+              <>
+                <ProfileValue label={field.label} value={field.value} />
+                <TextInput
+                  style={styles.profileFieldInput}
+                  value={field.value}
+                  onChangeText={value =>
+                    onChange?.(updateProfilePath(data, field.path, value))
+                  }
+                  multiline
+                />
+              </>
+            ) : (
+              <ProfileValue label={field.label} value={field.value} />
+            )}
+          </View>
+        ))
+      ) : (
+        <Text style={styles.mutedText}>
+          No profile information has been added for this section.
+        </Text>
+      )}
+    </View>
+  );
+}
 
-function RoleProfileTabs({token, userId, role, editable = false, hideUsername = false}: {token: string; userId: string; role: Role; editable?: boolean; hideUsername?: boolean}) { const tabs = profileTabsForRole(role); const [activeTab, setActiveTab] = useState(tabs[0].key); const [data, setData] = useState<Record<string, unknown>>({}); const [loading, setLoading] = useState(false); useEffect(() => { setLoading(true); getProfileTab(token, userId, activeTab).then(response => setData(response.data || {})).catch(() => setData({})).finally(() => setLoading(false)); }, [token, userId, activeTab]); return <View style={styles.profileTabsCard}><Text style={styles.profileTabsTitle}>Profile information</Text><Text style={styles.profileTabsHint}>Swipe horizontally to view all role-specific sections</Text><ScrollView horizontal showsHorizontalScrollIndicator contentContainerStyle={styles.profileTabRow}>{tabs.map(tab => <Pressable key={tab.key} style={[styles.profileTabButton, activeTab === tab.key && styles.profileTabButtonActive]} onPress={() => setActiveTab(tab.key)}><Text style={[styles.profileTabButtonText, activeTab === tab.key && styles.profileTabButtonTextActive]}>{tab.label}</Text></Pressable>)}</ScrollView>{loading ? <ActivityIndicator color={colors.primary} style={styles.profileTabLoader} /> : <ProfileTabData data={data} editable={editable} hideUsername={hideUsername} onChange={setData} />}</View>; }
+function RoleProfileTabs({
+  token,
+  userId,
+  role,
+  editable = false,
+  hideUsername = false,
+}: {
+  token: string;
+  userId: string;
+  role: Role;
+  editable?: boolean;
+  hideUsername?: boolean;
+}) {
+  const tabs = profileTabsForRole(role);
+  const [selection, setActiveTab] = useRouteState('info', tabs[0].key);
+  const activeTab = tabs.some(tab => tab.key === selection)
+    ? selection
+    : tabs[0].key;
+  const request = useResource(
+    userId + '/' + activeTab,
+    async () => (await getProfileTab(token, userId, activeTab)).data || {},
+  );
+  return (
+    <View style={styles.profileTabsCard}>
+      <Text style={styles.profileTabsTitle}>Profile information</Text>
+      <Text style={styles.profileTabsHint}>
+        Swipe horizontally to view all role-specific sections
+      </Text>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator
+        contentContainerStyle={styles.profileTabRow}
+      >
+        {tabs.map(tab => (
+          <Pressable
+            key={tab.key}
+            style={[
+              styles.profileTabButton,
+              activeTab === tab.key && styles.profileTabButtonActive,
+            ]}
+            onPress={() => setActiveTab(tab.key)}
+          >
+            <Text
+              style={[
+                styles.profileTabButtonText,
+                activeTab === tab.key && styles.profileTabButtonTextActive,
+              ]}
+            >
+              {tab.label}
+            </Text>
+          </Pressable>
+        ))}
+      </ScrollView>
+      <RequestState state={request} subject="profile information" />
+      {request.data && (
+        <ProfileTabData
+          data={request.data}
+          editable={editable}
+          hideUsername={hideUsername}
+        />
+      )}
+    </View>
+  );
+}
 
 function EditRoleProfileScreen({
   token,
@@ -841,9 +2442,10 @@ function EditRoleProfileScreen({
       );
     }
   };
-  const finish = () => {
+  const confirmExit = (leave: () => void) => {
+    if (editor.saving) return;
     if (!editor.hasEdits) {
-      onDone();
+      leave();
       return;
     }
     Alert.alert(
@@ -851,10 +2453,12 @@ function EditRoleProfileScreen({
       'You have unsaved edits in your profile.',
       [
         { text: 'Keep editing', style: 'cancel' },
-        { text: 'Discard', style: 'destructive', onPress: onDone },
+        { text: 'Discard', style: 'destructive', onPress: leave },
       ],
     );
   };
+  useExitGuard(confirmExit);
+  const finish = () => confirmExit(onDone);
   return (
     <ScrollView
       contentContainerStyle={styles.screenPad}
@@ -965,43 +2569,448 @@ function EditRoleProfileScreen({
   );
 }
 
-function ProfilePostsScreen({token, viewerId, profileUserId}: {token: string; viewerId: string; profileUserId: string; onOpenProfile?: (id: string) => void}) { const [posts, setPosts] = usePostList<RemotePost>(); useEffect(() => { getPosts(token, viewerId, {ownerId: profileUserId, fromPage: 'profilePosts'}).then(response => setPosts(response.posts || [])).catch(() => setPosts([])); }, [token, viewerId, profileUserId, setPosts]); return <ScrollView contentContainerStyle={styles.screenPad}><Text style={styles.screenHeading}>Posts</Text><Text style={styles.screenSubheading}>Posts published by this profile.</Text>{posts.length ? posts.map((post, index) => <RemotePostCard key={post._id || post.post_id || index} post={post} token={token} userId={viewerId} />) : <View style={styles.emptyState}><Text style={styles.emptyTitle}>No posts available</Text><Text style={styles.mutedText}>This profile has no visible posts.</Text></View>}</ScrollView>; }
+type OpenProfile = (id: string) => void;
+type ListProps = { token: string; userId: string; onOpenProfile: OpenProfile };
+type ProfileListProps = {
+  token: string;
+  viewerId: string;
+  profileUserId: string;
+  onOpenProfile: OpenProfile;
+};
 
-function ProfileCollectionScreen({token, viewerId, profileUserId, section}: {token: string; viewerId: string; profileUserId: string; section: string}) { const [posts, setPosts] = usePostList<RemotePost>(); const [people, setPeople] = useState<Array<{id: string; name: string; role: Role; picture?: string | null}>>([]); useEffect(() => { setPeople([]); if (['Followings', 'Followers', 'Friends'].includes(section)) { getRelationIds(token, profileUserId, section.toLowerCase() as 'friends' | 'following' | 'followers').then(ids => Promise.all(ids.map((id: string) => getUserDetail(token, id, viewerId).then(detail => ({id, name: detail.user?.fullName || detail.user?.username || 'Thinkers member', role: (detail.user?.user_role || detail.user?.role || 'Socializer') as Role, picture: detail.user?.profilePicture})).catch(() => null))).then(items => setPeople(items.filter(Boolean) as Array<{id: string; name: string; role: Role; picture?: string | null}>))).catch(() => setPeople([])); return; } const request = section === 'Saved' ? getSavedPosts(token, viewerId, profileUserId) : section === 'Blogs' ? getPosts(token, viewerId, {ownerId: profileUserId, type: 'Blog', fromPage: 'profileBlogs'}) : section === 'Photos' ? getPosts(token, viewerId, {ownerId: profileUserId, contentType: 'picture', fromPage: 'profilePhotos'}) : section === 'Audio' ? getPosts(token, viewerId, {ownerId: profileUserId, contentType: 'audio', fromPage: 'profileAudios'}) : section === 'Videos' ? getPosts(token, viewerId, {ownerId: profileUserId, contentType: 'video', fromPage: 'profileVideos'}) : getPosts(token, viewerId, {ownerId: profileUserId, fromPage: 'profilePosts'}); request.then(response => setPosts(response.posts || [])).catch(() => setPosts([])); }, [token, viewerId, profileUserId, section, setPosts]); return <ScrollView contentContainerStyle={styles.screenPad}><Text style={styles.screenHeading}>{section}</Text><Text style={styles.screenSubheading}>{section} for this profile.</Text>{people.length ? people.map(person => <View key={person.id} style={styles.card}><Avatar name={person.name} role={person.role} profilePicture={person.picture} /><Text style={styles.postName}>{person.name}</Text><Text style={styles.mutedText}>{roleInitial(person.role)} · {person.role}</Text></View>) : posts.length ? posts.map((post, index) => <RemotePostCard key={post._id || post.post_id || index} post={post} token={token} userId={viewerId} />) : <View style={styles.emptyState}><Text style={styles.emptyTitle}>No {section.toLowerCase()} available</Text><Text style={styles.mutedText}>This profile has no visible {section.toLowerCase()}.</Text></View>}</ScrollView>; }
+function PostListScreen({
+  token,
+  userId,
+  onOpenProfile,
+  title,
+  subtitle,
+  emptyTitle,
+  hint,
+  load,
+}: ListProps & {
+  title: string;
+  subtitle: string;
+  emptyTitle: string;
+  hint: string;
+  load: () => Promise<RemotePost[]>;
+}) {
+  const request = useResource(title, load);
+  const posts = useVisiblePosts(request.data || []);
+  return (
+    <RouteScroll contentContainerStyle={styles.screenPad}>
+      <Text style={styles.screenHeading}>{title}</Text>
+      <Text style={styles.screenSubheading}>{subtitle}</Text>
+      <RequestState state={request} subject={title.toLowerCase()} />
+      {request.data &&
+        (posts.length ? (
+          posts.map((post, index) => (
+            <PostCard
+              key={post._id || post.post_id || index}
+              post={toPostCard(post)}
+              token={token}
+              userId={userId}
+              onOpenProfile={onOpenProfile}
+            />
+          ))
+        ) : (
+          <View style={styles.emptyState}>
+            <Text style={styles.emptyTitle}>{emptyTitle}</Text>
+            <Text style={styles.mutedText}>{hint}</Text>
+          </View>
+        ))}
+    </RouteScroll>
+  );
+}
 
+function ProfilePostsScreen(props: ProfileListProps) {
+  return <ProfileCollectionScreen {...props} section="Posts" />;
+}
 
+function ProfileCollectionScreen({
+  token,
+  viewerId,
+  profileUserId,
+  section,
+  onOpenProfile,
+}: ProfileListProps & { section: string }) {
+  if (['Followings', 'Followers', 'Friends'].includes(section)) {
+    return (
+      <ConnectionsScreen
+        token={token}
+        viewerId={viewerId}
+        profileUserId={profileUserId}
+        section={section}
+        onOpenProfile={onOpenProfile}
+      />
+    );
+  }
+  const load = async () => {
+    const request =
+      section === 'Saved'
+        ? getSavedPosts(token, viewerId, profileUserId)
+        : section === 'Blogs'
+        ? getPosts(token, viewerId, {
+            ownerId: profileUserId,
+            type: 'Blog',
+            fromPage: 'profileBlogs',
+          })
+        : section === 'Photos'
+        ? getPosts(token, viewerId, {
+            ownerId: profileUserId,
+            contentType: 'picture',
+            fromPage: 'profilePhotos',
+          })
+        : section === 'Audio'
+        ? getPosts(token, viewerId, {
+            ownerId: profileUserId,
+            contentType: 'audio',
+            fromPage: 'profileAudios',
+          })
+        : section === 'Videos'
+        ? getPosts(token, viewerId, {
+            ownerId: profileUserId,
+            contentType: 'video',
+            fromPage: 'profileVideos',
+          })
+        : getPosts(token, viewerId, {
+            ownerId: profileUserId,
+            fromPage: 'profilePosts',
+          });
+    return (await request).posts;
+  };
+  return (
+    <PostListScreen
+      token={token}
+      userId={viewerId}
+      onOpenProfile={onOpenProfile}
+      title={section}
+      subtitle={
+        section === 'Posts'
+          ? 'Posts published by this profile.'
+          : section + ' for this profile.'
+      }
+      emptyTitle={'No ' + section.toLowerCase() + ' available'}
+      hint={'This profile has no visible ' + section.toLowerCase() + '.'}
+      load={load}
+    />
+  );
+}
 
-function LiveVideoScreen({token, userId}: {token: string; userId: string}) { const [posts, setPosts] = usePostList<RemotePost>(); useEffect(() => { getPosts(token, userId, {contentType: 'video', fromPage: 'profileVideos'}).then(response => setPosts(response.posts || [])).catch(() => setPosts([])); }, [token, userId, setPosts]); return <ScrollView contentContainerStyle={styles.screenPad}><Text style={styles.screenHeading}>Thinkers Video</Text><Text style={styles.screenSubheading}>Real videos shared by the Thinkers community.</Text>{posts.length ? posts.map((post, index) => <RemotePostCard key={post._id || post.post_id || index} post={post} token={token} userId={userId} />) : <View style={styles.emptyState}><Text style={styles.emptyTitle}>No videos available</Text><Text style={styles.mutedText}>Published videos will appear here.</Text></View>}</ScrollView>; }
+function ConnectionsScreen({
+  token,
+  viewerId,
+  profileUserId,
+  section,
+  onOpenProfile,
+}: ProfileListProps & { section: string }) {
+  const request = useResource(profileUserId + '/' + section, async () => {
+    const relation =
+      section === 'Followings'
+        ? 'following'
+        : section === 'Followers'
+        ? 'followers'
+        : 'friends';
+    const ids: string[] = await getRelationIds(token, profileUserId, relation);
+    return Promise.all(
+      ids.map(async id => {
+        const detail = await getUserDetail(token, id, viewerId);
+        const user = detail.user;
+        const role = (user?.user_role || user?.role || 'Socializer') as Role;
+        return {
+          id,
+          name: user?.fullName || 'Thinkers member',
+          role,
+          picture: user?.profilePicture,
+        };
+      }),
+    );
+  });
+  return (
+    <RouteScroll contentContainerStyle={styles.screenPad}>
+      <Text style={styles.screenHeading}>{section}</Text>
+      <RequestState state={request} subject={section.toLowerCase()} />
+      {request.data?.map(person => (
+        <Pressable
+          key={person.id}
+          style={styles.card}
+          onPress={() => onOpenProfile(person.id)}
+        >
+          <Avatar
+            name={person.name}
+            role={person.role}
+            profilePicture={person.picture}
+          />
+          <Text style={styles.postName}>{person.name}</Text>
+          <Text style={styles.mutedText}>
+            {roleInitial(person.role)} · {person.role}
+          </Text>
+        </Pressable>
+      ))}
+      {request.data?.length === 0 && (
+        <Text style={styles.emptyTitle}>
+          No {section.toLowerCase()} available
+        </Text>
+      )}
+    </RouteScroll>
+  );
+}
 
-function LiveMediaScreen({token, userId}: {token: string; userId: string}) { const [posts, setPosts] = usePostList<RemotePost>(); useEffect(() => { Promise.all([getPosts(token, userId, {contentType: 'picture'}), getPosts(token, userId, {contentType: 'audio'})]).then(([pictures, audio]) => setPosts([...(pictures.posts || []), ...(audio.posts || [])])).catch(() => setPosts([])); }, [token, userId, setPosts]); return <ScrollView contentContainerStyle={styles.screenPad}><Text style={styles.screenHeading}>Photos / Audio</Text><Text style={styles.screenSubheading}>Real photos and audio shared by the Thinkers community.</Text>{posts.length ? posts.map((post, index) => <RemotePostCard key={post._id || post.post_id || index} post={post} token={token} userId={userId} />) : <View style={styles.emptyState}><Text style={styles.emptyTitle}>No media available</Text><Text style={styles.mutedText}>Published photos and audio will appear here.</Text></View>}</ScrollView>; }
-
-function LiveBlogScreen({token, userId}: {token: string; userId: string}) { const [posts, setPosts] = usePostList<RemotePost>(); useEffect(() => { Promise.all([getPosts(token, userId, {type: 'Blog'}), getPosts(token, userId, {type: 'Article'})]).then(([blogs, articles]) => setPosts([...(blogs.posts || []), ...(articles.posts || [])])).catch(() => setPosts([])); }, [token, userId, setPosts]); return <ScrollView contentContainerStyle={styles.screenPad}><Text style={styles.screenHeading}>Blog Articles</Text><Text style={styles.screenSubheading}>Real long-form ideas, research, and opportunities.</Text>{posts.length ? posts.map((post, index) => <RemotePostCard key={post._id || post.post_id || index} post={post} token={token} userId={userId} />) : <View style={styles.emptyState}><Text style={styles.emptyTitle}>No articles available</Text><Text style={styles.mutedText}>Published blogs and articles will appear here.</Text></View>}</ScrollView>; }
-
-function ActionUsersModal({visible, postId, token, action, onClose, onOpenProfile}: {visible: boolean; postId?: string; token: string; action: 'spread' | 'salute' | 'hate' | 'saved'; onClose: () => void; onOpenProfile?: (id: string) => void}) {
-  const [users, setUsers] = useState<Array<{user_id: string; username?: string; fullName?: string; role?: string; user_role?: string; profilePicture?: string | null}>>([]);
-  const [message, setMessage] = useState('Loading…');
+function LiveVideoScreen(props: ListProps) {
+  return (
+    <PostListScreen
+      {...props}
+      title="Thinkers Video"
+      subtitle="Real videos shared by the Thinkers community."
+      emptyTitle="No videos available"
+      hint="Published videos will appear here."
+      load={async () =>
+        (
+          await getPosts(props.token, props.userId, {
+            contentType: 'video',
+            fromPage: 'profileVideos',
+          })
+        ).posts
+      }
+    />
+  );
+}
+function LiveMediaScreen(props: ListProps) {
+  return (
+    <PostListScreen
+      {...props}
+      title="Photos / Audio"
+      subtitle="Real photos and audio shared by the Thinkers community."
+      emptyTitle="No media available"
+      hint="Published photos and audio will appear here."
+      load={async () => {
+        const [photos, audio] = await Promise.all(
+          ['picture', 'audio'].map(contentType =>
+            getPosts(props.token, props.userId, { contentType }),
+          ),
+        );
+        return [...photos.posts, ...audio.posts];
+      }}
+    />
+  );
+}
+function LiveBlogScreen(props: ListProps) {
+  return (
+    <PostListScreen
+      {...props}
+      title="Blog Articles"
+      subtitle="Real long-form ideas, research, and opportunities."
+      emptyTitle="No articles available"
+      hint="Published blogs and articles will appear here."
+      load={async () => {
+        const [blogs, articles] = await Promise.all(
+          ['Blog', 'Article'].map(type =>
+            getPosts(props.token, props.userId, { type }),
+          ),
+        );
+        return [...blogs.posts, ...articles.posts];
+      }}
+    />
+  );
+}
+function ActionUsersModal({
+  visible,
+  postId,
+  token,
+  action,
+  onClose,
+  onOpenProfile,
+}: {
+  visible: boolean;
+  postId?: string;
+  token: string;
+  action: 'spread' | 'salute' | 'hate' | 'saved';
+  onClose: () => void;
+  onOpenProfile?: (id: string) => void;
+}) {
+  const request = useResource(
+    postId + '/' + action,
+    async () => (await getActionUsers(token, postId!, action)).users,
+    0,
+    visible && !!postId,
+  );
+  const users = request.data || [];
   const insets = useSafeAreaInsets();
-  useEffect(() => { if (!visible || !postId) return; setMessage('Loading…'); getActionUsers(token, postId, action).then(response => { setUsers(response.users || []); setMessage(response.users?.length ? '' : 'No people to show.'); }).catch(() => { setUsers([]); setMessage('Unable to load people who spread this post.'); }); }, [visible, postId, token, action]);
-  return <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}><View style={styles.actionUsersBackdrop}><View style={[styles.actionUsersPanel, {paddingBottom: insets.bottom + 18}]}><View style={styles.actionUsersHeader}><Text style={styles.sectionTitle}>People who {action === 'spread' ? 'spread' : action === 'salute' ? 'saluted' : action === 'hate' ? 'hated' : 'saved'} this post</Text><Pressable style={styles.actionUsersClose} onPress={onClose} accessibilityRole="button" accessibilityLabel="Close spread users"><Text style={styles.actionUsersCloseText}>×</Text></Pressable></View>{message ? <Text style={styles.mutedText}>{message}</Text> : null}<ScrollView>{users.map(user => <Pressable key={user.user_id} style={styles.actionUserRow} onPress={() => { onClose(); onOpenProfile?.(user.user_id); }}><Avatar name={user.fullName || user.username || 'Thinkers member'} role={(user.user_role || user.role || 'Socializer') as Role} profilePicture={user.profilePicture} /><View><Text style={styles.postName}>{user.fullName || user.username || 'Thinkers member'}</Text><Text style={styles.mutedText}>{roleInitial((user.user_role || user.role || 'Socializer') as Role)} · {user.user_role || user.role || 'Socializer'}</Text></View></Pressable>)}</ScrollView></View></View></Modal>;
+  return (
+    <Modal
+      visible={visible}
+      transparent
+      animationType="slide"
+      onRequestClose={onClose}
+    >
+      <View style={styles.actionUsersBackdrop}>
+        <View
+          style={[
+            styles.actionUsersPanel,
+            { paddingBottom: insets.bottom + 18 },
+          ]}
+        >
+          <View style={styles.actionUsersHeader}>
+            <Text style={styles.sectionTitle}>
+              People who{' '}
+              {action === 'spread'
+                ? 'spread'
+                : action === 'salute'
+                ? 'saluted'
+                : action === 'hate'
+                ? 'hated'
+                : 'saved'}{' '}
+              this post
+            </Text>
+            <Pressable
+              style={styles.actionUsersClose}
+              onPress={onClose}
+              accessibilityRole="button"
+              accessibilityLabel="Close spread users"
+            >
+              <Text style={styles.actionUsersCloseText}>×</Text>
+            </Pressable>
+          </View>
+          <RequestState state={request} subject="people" />
+          {request.data?.length === 0 && (
+            <Text style={styles.mutedText}>No people to show.</Text>
+          )}
+          <ScrollView>
+            {users.map(user => (
+              <Pressable
+                key={user.user_id}
+                style={styles.actionUserRow}
+                onPress={() => {
+                  onClose();
+                  onOpenProfile?.(user.user_id);
+                }}
+              >
+                <Avatar
+                  name={user.fullName || user.username || 'Thinkers member'}
+                  role={(user.user_role || user.role || 'Socializer') as Role}
+                  profilePicture={user.profilePicture}
+                />
+                <View>
+                  <Text style={styles.postName}>
+                    {user.fullName || user.username || 'Thinkers member'}
+                  </Text>
+                  <Text style={styles.mutedText}>
+                    {roleInitial(
+                      (user.user_role || user.role || 'Socializer') as Role,
+                    )}{' '}
+                    · {user.user_role || user.role || 'Socializer'}
+                  </Text>
+                </View>
+              </Pressable>
+            ))}
+          </ScrollView>
+        </View>
+      </View>
+    </Modal>
+  );
 }
 
-function MediaViewer({visible, uri, onClose}: {visible: boolean; uri: string; onClose: () => void}) {
+function MediaViewer({
+  visible,
+  uri,
+  onClose,
+}: {
+  visible: boolean;
+  uri: string;
+  onClose: () => void;
+}) {
   const [scale, setScale] = useState(1);
-  useEffect(() => { if (!visible) setScale(1); }, [visible]);
-  return <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-    <View style={styles.mediaViewer}>
-      <Pressable style={styles.mediaViewerClose} onPress={onClose} accessibilityRole="button" accessibilityLabel="Close image viewer"><Text style={styles.mediaViewerCloseText}>×</Text></Pressable>
-      <ScrollView contentContainerStyle={styles.mediaViewerScroll} maximumZoomScale={3} minimumZoomScale={1} centerContent showsHorizontalScrollIndicator={false} showsVerticalScrollIndicator={false}>
-        <Image source={{uri}} style={[styles.mediaViewerImage, {transform: [{scale}]}]} resizeMode="contain" />
-      </ScrollView>
-      <View style={styles.zoomControls}><Pressable style={styles.zoomButton} onPress={() => setScale(value => Math.min(3, value + 0.5))}><Text style={styles.zoomButtonText}>＋</Text></Pressable><Text style={styles.zoomLabel}>{Math.round(scale * 100)}%</Text><Pressable style={styles.zoomButton} onPress={() => setScale(value => Math.max(1, value - 0.5))}><Text style={styles.zoomButtonText}>－</Text></Pressable><Pressable style={styles.zoomReset} onPress={() => setScale(1)}><Text style={styles.zoomResetText}>Reset</Text></Pressable></View>
-    </View>
-  </Modal>;
+  useEffect(() => {
+    if (!visible) setScale(1);
+  }, [visible]);
+  return (
+    <Modal
+      visible={visible}
+      transparent
+      animationType="fade"
+      onRequestClose={onClose}
+    >
+      <View style={styles.mediaViewer}>
+        <Pressable
+          style={styles.mediaViewerClose}
+          onPress={onClose}
+          accessibilityRole="button"
+          accessibilityLabel="Close image viewer"
+        >
+          <Text style={styles.mediaViewerCloseText}>×</Text>
+        </Pressable>
+        <ScrollView
+          contentContainerStyle={styles.mediaViewerScroll}
+          maximumZoomScale={3}
+          minimumZoomScale={1}
+          centerContent
+          showsHorizontalScrollIndicator={false}
+          showsVerticalScrollIndicator={false}
+        >
+          <Image
+            source={{ uri }}
+            style={[styles.mediaViewerImage, { transform: [{ scale }] }]}
+            resizeMode="contain"
+          />
+        </ScrollView>
+        <View style={styles.zoomControls}>
+          <Pressable
+            style={styles.zoomButton}
+            onPress={() => setScale(value => Math.min(3, value + 0.5))}
+          >
+            <Text style={styles.zoomButtonText}>＋</Text>
+          </Pressable>
+          <Text style={styles.zoomLabel}>{Math.round(scale * 100)}%</Text>
+          <Pressable
+            style={styles.zoomButton}
+            onPress={() => setScale(value => Math.max(1, value - 0.5))}
+          >
+            <Text style={styles.zoomButtonText}>－</Text>
+          </Pressable>
+          <Pressable style={styles.zoomReset} onPress={() => setScale(1)}>
+            <Text style={styles.zoomResetText}>Reset</Text>
+          </Pressable>
+        </View>
+      </View>
+    </Modal>
+  );
 }
 
-function RemotePostCard({post, token, userId}: {post: RemotePost; token: string; userId: string}) { return <PostCard post={toPostCard(post)} token={token} userId={userId} />; }
-
-function LiveSettingsScreen({token, userId}: {token: string; userId: string}) { const [loaded, setLoaded] = useState(false); useEffect(() => { getPrivacy(token, userId).finally(() => setLoaded(true)); }, [token, userId]); return <ScrollView contentContainerStyle={styles.screenPad}><Text style={styles.screenHeading}>Settings</Text><Text style={styles.screenSubheading}>Privacy, security, notifications, language, and account controls.</Text><View style={styles.card}><Text style={styles.postName}>Privacy settings</Text><Text style={styles.mutedText}>{loaded ? 'Your privacy settings are connected to your Thinkers account.' : 'Loading account privacy settings…'}</Text></View><View style={styles.card}><Text style={styles.postName}>Security</Text><Text style={styles.mutedText}>JWT-protected API session with secure local persistence.</Text></View><View style={styles.card}><Text style={styles.postName}>Application</Text><Text style={styles.mutedText}>ThinkerSocial · Production API</Text></View></ScrollView>; }
+function LiveSettingsScreen({
+  token,
+  userId,
+}: {
+  token: string;
+  userId: string;
+}) {
+  const request = useResource(userId, () => getPrivacy(token, userId));
+  return (
+    <RouteScroll contentContainerStyle={styles.screenPad}>
+      <Text style={styles.screenHeading}>Settings</Text>
+      <Text style={styles.screenSubheading}>
+        Privacy, security, notifications, language, and account controls.
+      </Text>
+      <View style={styles.card}>
+        <Text style={styles.postName}>Privacy settings</Text>
+        <RequestState state={request} subject="privacy settings" />
+        {request.data && (
+          <Text style={styles.mutedText}>
+            Your privacy settings are connected to your Thinkers account.
+          </Text>
+        )}
+      </View>
+      <View style={styles.card}>
+        <Text style={styles.postName}>Security</Text>
+        <Text style={styles.mutedText}>
+          Your saved sign-in is protected by your device.
+        </Text>
+      </View>
+      <View style={styles.card}>
+        <Text style={styles.postName}>Application</Text>
+        <Text style={styles.mutedText}>ThinkerSocial · Production API</Text>
+      </View>
+    </RouteScroll>
+  );
+}
 
 function SimpleScreen({title, text}: {title: string; text: string}) { return <View style={styles.emptyState}><Text style={styles.screenHeading}>{title}</Text><Text style={styles.mutedText}>{text}</Text></View>; }
 

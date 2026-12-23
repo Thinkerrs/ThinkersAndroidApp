@@ -2,45 +2,33 @@ import { useEffect, useRef, useState } from 'react';
 import { getMessageContacts, getMessages, sendMessage } from './api';
 import type { Message } from './api';
 
-type Contact = Awaited<
-  ReturnType<typeof getMessageContacts>
->['contacts'][number];
+import { useResource, problemFor } from './RequestState';
+
 type Thread = {
   messages: Message[];
   draft: string;
   sending: boolean;
   sendError?: string;
   historyError?: boolean;
+  private?: boolean;
   loading?: boolean;
 };
 
 const empty: Thread = { messages: [], draft: '', sending: false };
 
 export function useMessageThreads(token: string, userId: string) {
-  const [contacts, setContacts] = useState<Contact[]>([]);
-  const [selected, setSelected] = useState<string>();
+  const contactState = useResource(
+    userId,
+    async () => (await getMessageContacts(token)).contacts,
+  );
+  const contacts = contactState.data || [];
+  const [choice, setSelected] = useState<string>();
+  const selected = choice || contacts[0]?.id;
   const [threads, setThreads] = useState<Record<string, Thread>>({});
   const [refresh, setRefresh] = useState(0);
   const pending = useRef(new Set<string>());
   const current = contacts.find(contact => contact.id === selected);
   const thread = selected ? threads[selected] || empty : empty;
-
-  useEffect(() => {
-    let active = true;
-    getMessageContacts(token)
-      .then(response => {
-        if (!active) return;
-        const items = response.contacts || [];
-        setContacts(items);
-        setSelected(items[0]?.id);
-      })
-      .catch(() => {
-        if (active) setContacts([]);
-      });
-    return () => {
-      active = false;
-    };
-  }, [token]);
 
   // Resolve each update against its own thread, including sends that finish
   // after the user has switched to another conversation.
@@ -58,15 +46,19 @@ export function useMessageThreads(token: string, userId: string) {
         update(selected, prev => ({
           ...prev,
           loading: false,
+          private: false,
           messages: response.messages || [],
         }));
       })
-      .catch(() => {
+      .catch(error => {
+        const hidden = problemFor(error) === 'private';
         if (active)
           update(selected, prev => ({
             ...prev,
             loading: false,
-            historyError: true,
+            historyError: !hidden,
+            private: hidden,
+            messages: hidden ? [] : prev.messages,
           }));
       });
     return () => {
@@ -80,7 +72,11 @@ export function useMessageThreads(token: string, userId: string) {
   }
 
   const canSend =
-    !!current && !!thread.draft.trim() && !thread.sending && !thread.loading;
+    !!current &&
+    !thread.private &&
+    !!thread.draft.trim() &&
+    !thread.sending &&
+    !thread.loading;
   async function send() {
     if (!canSend || !current || pending.current.has(current.id)) return;
     const receiver = current.id;
@@ -116,6 +112,7 @@ export function useMessageThreads(token: string, userId: string) {
     }
   }
   return {
+    contactState,
     contacts,
     current,
     thread,

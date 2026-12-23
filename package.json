@@ -15,6 +15,7 @@
     "react": "19.3.0",
     "react-native": "0.88.1",
     "react-native-image-picker": "^8.3.0",
+    "react-native-keychain": "10.0.0",
     "react-native-safe-area-context": "^5.5.2",
     "react-native-video": "^6.16.1",
     "socket.io-client": "^4.8.1"

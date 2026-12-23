@@ -1,10 +1,21 @@
 import React from 'react';
-import { Alert, Pressable, TextInput } from 'react-native';
+import * as Keychain from 'react-native-keychain';
+import {
+  AppState,
+  BackHandler,
+  Alert,
+  Pressable,
+  TextInput,
+  ScrollView,
+} from 'react-native';
 import { act, create } from 'react-test-renderer';
 import type { ReactTestInstance, ReactTestRenderer } from 'react-test-renderer';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { launchImageLibrary } from 'react-native-image-picker';
 import App from '../App';
+import { RouteScroll } from '../src/navigation';
+import { authenticatedRequest, onSessionExpired } from '../src/config';
+import { restoreSession, login } from '../src/auth';
 import { appConfig } from '../src/config';
 import type { Role } from '../src/theme';
 
@@ -27,6 +38,14 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
 }));
 jest.mock('../src/socket', () => ({
   connectThinkerSocket: () => ({ on: jest.fn(), disconnect: jest.fn() }),
+}));
+
+jest.mock('react-native-keychain', () => ({
+  ACCESSIBLE: { WHEN_UNLOCKED_THIS_DEVICE_ONLY: 'WhenUnlocked' },
+  STORAGE_TYPE: { AES_GCM_NO_AUTH: 'AES_GCM_NO_AUTH' },
+  getGenericPassword: jest.fn(),
+  setGenericPassword: jest.fn(),
+  resetGenericPassword: jest.fn(),
 }));
 
 const owner = { userId: 'me', username: 'Tester', token: 'test-session' };
@@ -85,7 +104,16 @@ const originalFetch = globalThis.fetch;
 beforeEach(() => {
   jest.spyOn(Alert, 'alert').mockImplementation(() => {});
   calls.length = 0;
+  jest.mocked(Keychain.getGenericPassword).mockResolvedValue(false);
+  jest
+    .mocked(Keychain.setGenericPassword)
+    .mockResolvedValue({
+      service: 'test',
+      storage: Keychain.STORAGE_TYPE.AES_GCM_NO_AUTH,
+    });
+  jest.mocked(Keychain.resetGenericPassword).mockResolvedValue(true);
   routes = {
+    'GET /api/session': () => response({ status: 'success' }),
     'GET /api/post': () => response({ posts: [] }),
     'GET /api/userdetail': () =>
       response({ user: { fullName: 'Tester', role: 'Socializer' } }),
@@ -123,7 +151,11 @@ afterEach(async () => {
 async function start(role: Role = 'Socializer') {
   jest
     .mocked(AsyncStorage.getItem)
-    .mockResolvedValue(JSON.stringify({ ...owner, role }));
+    .mockImplementation(async key =>
+      key === '@thinkersocial/session'
+        ? JSON.stringify({ ...owner, role })
+        : null,
+    );
   await act(async () => {
     tree = create(<App />);
   });
@@ -740,5 +772,526 @@ describe('Phase 1B · post management and safety', () => {
         type: 'Post',
       },
     ]);
+  });
+});
+
+describe('Phase 2A protected sessions', () => {
+  const legacy = { ...owner, role: 'Socializer' };
+  test('first launch after an upgrade saves the session before removing the old key', async () => {
+    await start();
+    expect(Keychain.setGenericPassword).toHaveBeenCalledWith(
+      'me',
+      JSON.stringify(legacy),
+      expect.objectContaining({
+        storage: Keychain.STORAGE_TYPE.AES_GCM_NO_AUTH,
+      }),
+    );
+    expect(AsyncStorage.removeItem).toHaveBeenCalledWith(
+      '@thinkersocial/session',
+    );
+    expect(
+      jest.mocked(Keychain.setGenericPassword).mock.invocationCallOrder[0],
+    ).toBeLessThan(
+      jest.mocked(AsyncStorage.removeItem).mock.invocationCallOrder[0],
+    );
+    expect(requests('GET', '/api/session')).toHaveLength(1);
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      appConfig.apiBaseUrl + '/api/session',
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Authorization: 'Bearer ' + owner.token,
+        }),
+      }),
+    );
+    expect(AsyncStorage.setItem).not.toHaveBeenCalled();
+  });
+  test('a protected session takes precedence over an older account', async () => {
+    jest.mocked(Keychain.getGenericPassword).mockResolvedValueOnce({
+      service: 'test',
+      storage: Keychain.STORAGE_TYPE.AES_GCM_NO_AUTH,
+      username: 'me',
+      password: JSON.stringify(legacy),
+    });
+    await expect(restoreSession()).resolves.toEqual(legacy);
+    expect(AsyncStorage.getItem).not.toHaveBeenCalled();
+    expect(AsyncStorage.removeItem).toHaveBeenCalledWith(
+      '@thinkersocial/session',
+    );
+  });
+  test('a failed migration allows retry without losing the original', async () => {
+    jest
+      .mocked(Keychain.setGenericPassword)
+      .mockRejectedValueOnce(Error('locked'));
+    await start();
+    expect(contents()).toContain('Unable to access protected storage');
+    expect(AsyncStorage.removeItem).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(0);
+    await press('Retry');
+    expect(contents()).toContain('Your Thinkers feed');
+  });
+  test('a corrupt legacy session is discarded without contacting the server', async () => {
+    jest.mocked(AsyncStorage.getItem).mockResolvedValueOnce('invalid');
+    await start();
+    expect(contents()).toContain('Email or username');
+    expect(contents()).toContain('Terms & Conditions  ·  Privacy  ·  Help');
+    expect(calls).toHaveLength(0);
+    expect(AsyncStorage.removeItem).toHaveBeenCalledWith(
+      '@thinkersocial/session',
+    );
+  });
+  test('fresh login never saves the password or token in plaintext storage', async () => {
+    routes['POST /api/login'] = () =>
+      response({
+        status: 'success',
+        user_id: 'me',
+        username: 'Tester',
+        user_role: 'Socializer',
+        token: owner.token,
+      });
+    await expect(login('Tester', 'only-for-form')).resolves.toEqual(legacy);
+    expect(AsyncStorage.setItem).not.toHaveBeenCalled();
+    expect(
+      jest.mocked(Keychain.setGenericPassword).mock.calls[0][1],
+    ).not.toContain('only-for-form');
+    jest.mocked(Keychain.setGenericPassword).mockResolvedValueOnce(false);
+    await expect(login('Tester', 'only-for-form')).rejects.toThrow(
+      'Unable to protect',
+    );
+    expect(AsyncStorage.setItem).not.toHaveBeenCalled();
+  });
+  test.each(['/api/session', '/api/post'])(
+    '401 from %s clears secure login and routes to sign-in',
+    async path => {
+      routes['GET ' + path] = () => response({}, 401);
+      await start();
+      expect(contents()).toContain('Your session has expired');
+      expect(contents()).not.toContain('Your Thinkers feed');
+      expect(Keychain.resetGenericPassword).toHaveBeenCalledTimes(1);
+      if (path === '/api/session')
+        expect(requests('GET', '/api/post')).toHaveLength(0);
+    },
+  );
+  test('a late 401 cannot expire a new login even if the token string matches', async () => {
+    const stale = delayed();
+    routes['GET /api/post'] = () => stale.promise;
+    const expire = jest.fn();
+    const old = onSessionExpired(owner.token, expire);
+    const pending = authenticatedRequest('/api/post', owner.token);
+    old();
+    const current = onSessionExpired(owner.token, expire);
+    stale.resolve(response({}, 401));
+    await expect(pending).rejects.toMatchObject({ status: 401 });
+    expect(expire).not.toHaveBeenCalled();
+    current();
+  });
+  test.each([0, 503])(
+    'temporary validation failure (%i) blocks private data and offers retry',
+    async code => {
+      routes['GET /api/session'] = () => {
+        if (!code) throw Error('offline');
+        return response({}, code);
+      };
+      await start();
+      expect(contents()).toContain('Retry');
+      expect(requests('GET', '/api/post')).toHaveLength(0);
+      expect(Keychain.resetGenericPassword).not.toHaveBeenCalled();
+      routes['GET /api/session'] = () => response({ status: 'success' });
+      await press('Retry');
+      expect(contents()).toContain('Your Thinkers feed');
+    },
+  );
+  test('offline logout clears protected storage and drops the signed-in stack', async () => {
+    routes['POST /api/logout'] = () => {
+      throw Error('offline');
+    };
+    await start();
+    await press('Profile');
+    await press('Open menu');
+    await press('↪Logout');
+    expect(Keychain.resetGenericPassword).toHaveBeenCalledTimes(1);
+    expect(contents()).toContain('Email or username');
+    expect(contents()).not.toContain('Your profile');
+  });
+  test('failure to clear a stored login has a separate retry path', async () => {
+    jest
+      .mocked(Keychain.resetGenericPassword)
+      .mockRejectedValueOnce(Error('device locked'));
+    routes['GET /api/session'] = () => response({}, 401);
+    await start();
+    expect(contents()).toContain('Unable to clear');
+    await press('Retry');
+    expect(contents()).toContain('Email or username');
+    expect(requests('GET', '/api/session')).toHaveLength(1);
+  });
+});
+
+describe('Phase 2A navigation and request states', () => {
+  test('a failed page retains previous results and retries just that page', async () => {
+    routes['GET /api/post'] = (_, path) =>
+      path.includes('page=1')
+        ? response({ posts: [post], pagination: { hasNextPage: true } })
+        : response({}, 503);
+    await start();
+    await press('Load more');
+    expect(contents()).toContain('Read More');
+    expect(contents()).not.toContain('No live posts');
+    routes['GET /api/post'] = () =>
+      response({ posts: [{ ...post, _id: 'next', content: 'Recovered' }] });
+    await press('Retry posts');
+    expect(contents()).toContain('Read More');
+    expect(contents()).toContain('Recovered');
+    expect(
+      requests('GET', '/api/post').map(call => call.path.split('page=')[1][0]),
+    ).toEqual(['1', '2', '2']);
+  });
+  test('Back closes the menu before leaving the page and delegates at root', async () => {
+    const subscription = jest.spyOn(BackHandler, 'addEventListener');
+    const back = () =>
+      subscription.mock.calls[subscription.mock.calls.length - 1][1]({
+        type: 'hardwareBackPress',
+        timeStamp: 0,
+      });
+    await start();
+    await press('Profile');
+    await press('Open menu');
+    await act(async () => {
+      expect(back()).toBe(true);
+    });
+    expect(contents()).not.toContain('Logout');
+    expect(contents()).toContain('Your profile');
+    await act(async () => {
+      expect(back()).toBe(true);
+    });
+    expect(contents()).toContain('Your Thinkers feed');
+    expect(back()).toBe(false);
+  });
+  test('profile, post pages and selected information tab survive Back', async () => {
+    await start();
+    await press('Profile');
+    await press('Personal Information');
+    await press('◌Posts1');
+    await press('Go back');
+    expect(contents()).toContain('Science');
+    await press('Go back');
+    expect(contents()).toContain('Your Thinkers feed');
+  });
+  test('returning from a person restores Friends, page two and the recorded scroll offset', async () => {
+    routes['GET /api/follow/friends'] = () =>
+      response({ friends: [{ user_id: 'alex' }] });
+    routes['GET /api/post'] = (_, path) => {
+      const first = path.includes('page=1');
+      return response({
+        posts: [
+          {
+            ...post,
+            user_id: 'alex',
+            _id: first ? 'a' : 'b',
+            fullName: 'Alex',
+            content: first ? 'Friends first' : 'Friends second',
+          },
+        ],
+        pagination: { hasNextPage: first },
+      });
+    };
+    await start();
+    await press('Friends');
+    await press('Load more');
+    const list = () => tree.root.findByType(RouteScroll).findByType(ScrollView);
+    const scroll = list();
+    await act(async () => {
+      scroll.props.onScroll({ nativeEvent: { contentOffset: { y: 350 } } });
+    });
+    const author = tree.root
+      .findAllByType(Pressable)
+      .find(
+        n => contents(n).includes('Posted') && contents(n).includes('Alex'),
+      );
+    await act(async () => {
+      author!.props.onPress();
+    });
+    expect(contents()).toContain('Profile information');
+    await press('Go back');
+    expect(contents()).toContain('Friends posts from your live connections');
+    expect(contents()).toContain('Friends first');
+    expect(contents()).toContain('Friends second');
+    expect(requests('GET', '/api/post')).toHaveLength(3);
+    const restored = list();
+    const scrollTo = jest.fn();
+    const ref = restored.props.ref;
+    const previous = ref.current;
+    ref.current = { scrollTo };
+    await act(async () => {
+      restored.props.onLayout({ nativeEvent: { layout: { height: 480 } } });
+      restored.props.onContentSizeChange(320, 500);
+      expect(scrollTo).not.toHaveBeenCalled();
+      restored.props.onContentSizeChange(320, 1080);
+    });
+    expect(scrollTo).toHaveBeenCalledWith({ y: 350, animated: false });
+    ref.current = previous;
+  });
+  test('a late Global response does not replace an empty Friends filter', async () => {
+    const old = delayed();
+    routes['GET /api/post'] = () => old.promise;
+    routes['GET /api/follow/friends'] = () => response({ friends: [] });
+    await start();
+    await press('Friends');
+    await act(async () => {
+      old.resolve(response({ posts: [post] }));
+    });
+    expect(contents()).toContain('No friends posts');
+    expect(contents()).not.toContain('Read More');
+  });
+  test.each([403, 200])(
+    'a locked profile is private, not empty or signed out (%i)',
+    async status => {
+      await start();
+      await press('Profile');
+      routes['GET /api/post'] = () =>
+        response({ profileLocked: 'Posts', posts: [] }, status);
+      await press('◌Posts1');
+      expect(contents()).toContain('This section is private.');
+      expect(contents()).not.toContain('No posts available');
+      expect(Keychain.resetGenericPassword).not.toHaveBeenCalled();
+    },
+  );
+  test('notifications distinguish pending, failure and successful empty responses', async () => {
+    const pending = delayed();
+    routes['GET /api/notifications'] = () => pending.promise;
+    await start();
+    await press('Notifications');
+    expect(contents()).toContain('Loading notifications');
+    await act(async () => {
+      pending.resolve(response({}, 503));
+    });
+    expect(contents()).not.toContain('all caught up');
+    routes['GET /api/notifications'] = () => response({ data: [] });
+    await press('Retry notifications');
+    expect(contents()).toContain('all caught up');
+  });
+  test('contacts can recover from a network failure without showing an empty inbox', async () => {
+    routes['GET /api/user/message-contacts'] = () => {
+      throw Error('offline');
+    };
+    await openChat();
+    expect(contents()).not.toContain('No conversations yet');
+    routes['GET /api/user/message-contacts'] = () => response({ contacts });
+    await press('Retry contacts');
+    expect(contents()).toContain('Alex');
+  });
+  test('leaving a dirty profile via Back offers to keep editing', async () => {
+    await edit();
+    await typeIn('About me', 'Unsaved field');
+    await press('Go back');
+    expect(Alert.alert).toHaveBeenCalledWith(
+      'Discard unsaved changes?',
+      expect.anything(),
+      expect.anything(),
+    );
+    expect(field('Unsaved field')).toBeTruthy();
+  });
+});
+
+describe('Phase 2A recovery and account isolation', () => {
+  test('foreground validation preserves the screen on outage and clears it on expiry', async () => {
+    const spy = jest.spyOn(AppState, 'addEventListener');
+    await start();
+    await press('Profile');
+    const wake = async () => {
+      const listener = spy.mock.calls.find(([type]) => type === 'change');
+      await act(async () => {
+        (listener![1] as (state: 'active') => void)('active');
+      });
+    };
+    routes['GET /api/session'] = () => response({}, 503);
+    await wake();
+    expect(contents()).toContain('Session check unavailable');
+    expect(contents()).toContain('Your profile');
+    routes['GET /api/session'] = () => response({}, 401);
+    await wake();
+    expect(contents()).toContain('Your session has expired');
+    expect(contents()).not.toContain('Your profile');
+  });
+  test('drafts are only loaded and written for the current account', async () => {
+    await start();
+    await press('+Create');
+    await typeIn('Spread your ideas with the Thinkers community', 'Local text');
+    await press('Save draft');
+    expect(AsyncStorage.getItem).toHaveBeenCalledWith(
+      '@thinkersocial/drafts/me',
+    );
+    expect(AsyncStorage.setItem).toHaveBeenCalledWith(
+      '@thinkersocial/drafts/me',
+      expect.stringContaining('Local text'),
+    );
+    expect(AsyncStorage.getItem).not.toHaveBeenCalledWith(
+      '@thinkersocial/drafts',
+    );
+  });
+  test('a new publication invalidates cached Home on return', async () => {
+    await start();
+    await press('+Create');
+    routes['POST /api/post'] = () => response({ status: 'success' });
+    await typeIn(
+      'Spread your ideas with the Thinkers community',
+      'Just published',
+    );
+    await press('Publish publicly');
+    routes['GET /api/post'] = () =>
+      response({ posts: [{ ...post, content: 'Just published' }] });
+    await press('Go back');
+    expect(contents()).toContain('Just published');
+  });
+  test('an unavailable profile section can be retried without misreporting an empty tab', async () => {
+    routes['POST /api/profile'] = () => response({}, 503);
+    await start();
+    await press('Profile');
+    expect(contents()).not.toContain('No profile information');
+    routes['POST /api/profile'] = () => section('overview', overview);
+    await press('Retry profile information');
+    expect(contents()).toContain('About me');
+  });
+  test('private message history cannot be sent to and never signs the viewer out', async () => {
+    routes['GET /api/user/messages'] = () => response({}, 403);
+    await openChat();
+    expect(contents()).toContain('This conversation is private.');
+    await typeIn('Write a message', 'Private');
+    await press('Send to Alex');
+    expect(sends()).toHaveLength(0);
+    expect(Keychain.resetGenericPassword).not.toHaveBeenCalled();
+  });
+  test('a failed refresh keeps the current feed and allows retry', async () => {
+    routes['GET /api/post'] = () => response({ posts: [post] });
+    await start();
+    routes['GET /api/post'] = () => response({}, 503);
+    const feed = tree.root.findByType(RouteScroll);
+    await act(async () => {
+      feed.props.refreshControl.props.onRefresh();
+    });
+    expect(contents()).toContain('Read More');
+    expect(contents()).toContain('Unable to load posts.');
+    routes['GET /api/post'] = () => response({ posts: [] });
+    await press('Retry posts');
+    expect(contents()).toContain('No live posts');
+  });
+});
+
+describe('Phase 2A end-to-end screen transitions with mock services', () => {
+  test('page three to another user to Photos and Android Back twice restores the same list', async () => {
+    const subscription = jest.spyOn(BackHandler, 'addEventListener');
+    const hardwareBack = async () => {
+      await act(async () => {
+        const callback =
+          subscription.mock.calls[subscription.mock.calls.length - 1][1];
+        expect(callback({ type: 'hardwareBackPress', timeStamp: 0 })).toBe(
+          true,
+        );
+      });
+    };
+    routes['GET /api/follow/friends'] = () =>
+      response({ friends: [{ user_id: 'alex' }] });
+    routes['GET /api/post'] = (_, path) => {
+      if (path.includes('fromPage=profilePhotos'))
+        return response({
+          posts: [
+            {
+              ...post,
+              user_id: 'alex',
+              _id: 'pic',
+              content: 'Photo from Alex',
+            },
+          ],
+        });
+      const n = Number(path.split('page=')[1][0]);
+      return response({
+        posts: [
+          {
+            ...post,
+            _id: 'item-' + n,
+            content: 'Friends page ' + n,
+            user_id: 'alex',
+            fullName: 'Alex',
+          },
+        ],
+        pagination: { hasNextPage: n < 3 },
+      });
+    };
+    routes['GET /api/userdetail'] = (_, path) =>
+      response({
+        user: {
+          fullName: path.includes('alex') ? 'Alex' : 'Tester',
+          role: 'Researcher',
+        },
+      });
+    await start();
+    await press('Friends');
+    await press('Load more');
+    await press('Load more');
+    const before = requests('GET', '/api/post').length;
+    const list = () => tree.root.findByType(RouteScroll).findByType(ScrollView);
+    await act(async () => {
+      list().props.onScroll({ nativeEvent: { contentOffset: { y: 1560 } } });
+    });
+    const authors = tree.root
+      .findAllByType(Pressable)
+      .filter(
+        n => contents(n).includes('Posted') && contents(n).includes('Alex'),
+      );
+    await act(async () => {
+      authors[2].props.onPress();
+    });
+    expect(contents()).toContain("Alex's profile");
+    await press('◌Photos0');
+    expect(contents()).toContain('Photo from Alex');
+    await hardwareBack();
+    expect(contents()).toContain("Alex's profile");
+    await hardwareBack();
+    expect(contents()).toContain('Friends posts from your live connections');
+    for (const n of [1, 2, 3])
+      expect(contents()).toContain('Friends page ' + n);
+    expect(requests('GET', '/api/post')).toHaveLength(before + 1);
+    const restored = list();
+    const previous = restored.props.ref.current;
+    const scrollTo = jest.fn();
+    restored.props.ref.current = { scrollTo };
+    await act(async () => {
+      restored.props.onLayout({ nativeEvent: { layout: { height: 720 } } });
+      restored.props.onContentSizeChange(360, 3150);
+    });
+    expect(scrollTo).toHaveBeenCalledWith({ y: 1560, animated: false });
+    restored.props.ref.current = previous;
+  });
+  test('switching accounts cannot reuse previous filters, posts or drafts', async () => {
+    routes['GET /api/follow/friends'] = () =>
+      response({ friends: [{ user_id: 'me' }] });
+    routes['GET /api/post'] = () =>
+      response({ posts: [{ ...post, content: 'Only first account' }] });
+    await start();
+    await press('Friends');
+    expect(contents()).toContain('Only first account');
+    await press('Open menu');
+    await press('↪Logout');
+    routes['POST /api/login'] = () =>
+      response({
+        status: 'success',
+        user_id: 'second',
+        username: 'Other',
+        user_role: 'Investor',
+        token: 'second-example-session',
+      });
+    routes['GET /api/post'] = () => response({ posts: [] });
+    await typeIn('Enter email or username', 'Other');
+    await typeIn('Enter password', 'local-example');
+    const loginControl = tree.root
+      .findAllByType(Pressable)
+      .find(n => contents(n) === 'Login' && n.props.style);
+    await act(async () => {
+      loginControl!.props.onPress();
+    });
+    expect(contents()).not.toContain('Only first account');
+    expect(contents()).toContain('No live posts');
+    await press('+Create');
+    expect(AsyncStorage.getItem).toHaveBeenCalledWith(
+      '@thinkersocial/drafts/second',
+    );
   });
 });

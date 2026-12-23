@@ -79,7 +79,7 @@ export async function getActionUsers(token: string, postId: string, action: 'sal
 
 export async function searchUsers(token: string, query: string, role = 'all') {
   const params = new URLSearchParams({queryString: query, selectedRole: role, page: '1', limit: '20'});
-  return authenticatedRequest<{users: Array<{user_id: string; username: string; fullName: string; user_role: string}>}>(`/api/user/search?${params.toString()}`, token);
+  return authenticatedRequest<{users: Array<{user_id: string; username: string; fullName: string; user_role: string; profilePicture?: string | null}>}>(`/api/user/search?${params.toString()}`, token);
 }
 
 export async function getNotifications(token: string, userId: string) {
@@ -158,7 +158,7 @@ export async function getRelationIds(token: string, userId: string, relation: 'f
   const response = await authenticatedRequest<Record<string, any>>(`/api/follow/${relation}?user_id=${encodeURIComponent(userId)}`, token);
   if (relation === 'following') return (response.followings || []).map((item: any) => String(item.target_user_id?._id || item.target_user_id));
   if (relation === 'followers') return (response.followers || []).map((item: any) => String(item.user_id?._id || item.user_id));
-  return (response.friends || []).map((item: any) => String(item?._id || item));
+  return (response.friends || []).map((item: any) => String(item?.user_id?._id || item?.user_id || item?._id || item));
 }
 
 export async function getStats(token: string, userId: string) {

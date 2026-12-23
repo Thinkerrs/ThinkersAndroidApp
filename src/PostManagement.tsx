@@ -17,6 +17,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { deletePost, updatePostVisibility } from './api';
+import { useRouteState } from './navigation';
 import { colors } from './theme';
 
 type PostId = { postId?: string; _id?: string; post_id?: string };
@@ -45,9 +46,13 @@ function useDeletions() {
 }
 
 export function usePostList<T extends PostId>() {
+  const [items, setItems] = useRouteState<T[]>('posts', []);
+  return [useVisiblePosts(items), setItems] as const;
+}
+
+export function useVisiblePosts<T extends PostId>(items: T[]) {
   const { ids } = useDeletions();
-  const [items, setItems] = useState<T[]>([]);
-  const visible = useMemo(
+  return useMemo(
     () =>
       ids.size
         ? items.filter(
@@ -56,7 +61,6 @@ export function usePostList<T extends PostId>() {
         : items,
     [items, ids],
   );
-  return [visible, setItems] as const;
 }
 
 const audiences = [
