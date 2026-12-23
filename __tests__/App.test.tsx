@@ -544,3 +544,201 @@ describe('Additional write and delivery safeguards', () => {
     expect(sends()).toHaveLength(1);
   });
 });
+describe('Phase 1B · post management and safety', () => {
+  const ownPost = { ...post, content: 'Restricted update', visibility: 'Lock' };
+  const updates = () => requests('PATCH', '/api/post/update');
+  const deletions = () => requests('DELETE', '/api/post/delete');
+  beforeEach(() => {
+    routes['GET /api/post'] = () => response({ posts: [ownPost] });
+    routes['GET /api/notifications'] = () => response({ data: [] });
+    routes['PATCH /api/post/update'] = () => response({ status: 'success' });
+    routes['DELETE /api/post/delete'] = () => response({ status: 'success' });
+  });
+  function confirmButton(label: string) {
+    const dialogs = jest.mocked(Alert.alert).mock.calls;
+    const dialog = dialogs[dialogs.length - 1];
+    const action = dialog?.[2]?.find(b => b.text === label);
+    if (!action) throw Error('Missing confirmation action ' + label);
+    return action;
+  }
+  async function confirmation(label: string) {
+    const action = confirmButton(label);
+    await act(async () => {
+      action.onPress?.();
+    });
+  }
+  async function openMenu() {
+    await start();
+    await press('•••');
+  }
+  test('Emergency Services is unavailable from both the menu and alerts', async () => {
+    await start();
+    await press('Open menu');
+    expect(contents().toLowerCase()).not.toContain('emergency');
+    await press('♧Notifications');
+    expect(contents()).toContain('You’re all caught up');
+    expect(contents().toLowerCase()).not.toContain('emergency');
+  });
+  test('opening or canceling a locked post does not publish it', async () => {
+    await openMenu();
+    await press('Edit Visibility (Lock)');
+    expect(updates()).toHaveLength(0);
+    expect(button('Save visibility').props.disabled).toBe(true);
+    await press('Public');
+    expect(updates()).toHaveLength(0);
+    await press('Cancel');
+    expect(updates()).toHaveLength(0);
+    expect(contents()).toContain('Edit Visibility (Lock)');
+  });
+  test.each(['Public', 'Friends/Followers', 'Lock'])(
+    'only saves the chosen audience %s after confirmation',
+    async value => {
+      const previous = value === 'Lock' ? 'Public' : 'Lock';
+      routes['GET /api/post'] = () =>
+        response({ posts: [{ ...ownPost, visibility: previous }] });
+      await openMenu();
+      await press('Edit Visibility (' + previous + ')');
+      await press(value);
+      expect(updates()).toHaveLength(0);
+      expect(button(value).props.accessibilityState.checked).toBe(true);
+      await press('Save visibility');
+      expect(updates().map(c => c.body)).toEqual([
+        { post_id: 'first', visibility: value },
+      ]);
+      await press('•••');
+      expect(contents()).toContain('Edit Visibility (' + value + ')');
+    },
+  );
+  test('a rejected change keeps the old visibility and offers retry', async () => {
+    routes['PATCH /api/post/update'] = () =>
+      response({ status: 'error', message: 'Server rejected change' });
+    await openMenu();
+    await press('Edit Visibility (Lock)');
+    await press('Public');
+    await press('Save visibility');
+    expect(contents()).toContain('Server rejected change');
+    await press('Cancel');
+    expect(contents()).toContain('Edit Visibility (Lock)');
+  });
+  test('duplicate visibility saves issue just one update', async () => {
+    const pending = delayed();
+    routes['PATCH /api/post/update'] = () => pending.promise;
+    await openMenu();
+    await press('Edit Visibility (Lock)');
+    await press('Friends/Followers');
+    const submit = button('Save visibility').props.onPress;
+    await act(async () => {
+      submit();
+      submit();
+    });
+    expect(updates()).toHaveLength(1);
+    await act(async () => {
+      pending.resolve(response({ status: 'success' }));
+    });
+    await press('•••');
+    expect(contents()).toContain('Edit Visibility (Friends/Followers)');
+  });
+  test('canceling deletion preserves the post without a request', async () => {
+    await openMenu();
+    await press('Delete');
+    expect(deletions()).toHaveLength(0);
+    expect(confirmButton('Delete post').style).toBe('destructive');
+    await confirmation('Cancel');
+    expect(deletions()).toHaveLength(0);
+    expect(contents()).toContain('Restricted update');
+  });
+  test('a confirmed deletion removes only that post after success and cannot be double-submitted', async () => {
+    const pending = delayed();
+    routes['DELETE /api/post/delete'] = () => pending.promise;
+    routes['GET /api/post'] = () =>
+      response({
+        posts: [
+          ownPost,
+          { ...ownPost, _id: 'second', content: 'Keep this post' },
+        ],
+      });
+    await openMenu();
+    await press('Delete');
+    const confirm = confirmButton('Delete post');
+    await act(async () => {
+      confirm.onPress?.();
+      confirm.onPress?.();
+    });
+    expect(deletions().map(c => c.body)).toEqual([{ post_id: 'first' }]);
+    expect(contents()).toContain('Restricted update');
+    await act(async () => {
+      pending.resolve(response({ status: 'success' }));
+    });
+    expect(contents()).not.toContain('Restricted update');
+    expect(contents()).toContain('Keep this post');
+    expect(requests('GET', '/api/post?')).toHaveLength(1);
+  });
+  test.each([200, 503])(
+    'a rejected delete response (%i) keeps the original post',
+    async status => {
+      routes['DELETE /api/post/delete'] = () =>
+        response({ status: 'error', message: 'Deletion failed' }, status);
+      await openMenu();
+      await press('Delete');
+      await confirmation('Delete post');
+      expect(deletions()).toHaveLength(1);
+      expect(contents()).toContain('Restricted update');
+      expect(Alert.alert).toHaveBeenCalledWith(
+        'Delete failed',
+        'Deletion failed',
+      );
+    },
+  );
+  test('a deleted post cannot reappear from stale profile, collection or media responses', async () => {
+    await openMenu();
+    await press('Delete');
+    await confirmation('Delete post');
+    expect(contents()).toContain('No live posts');
+    await press('Profile');
+    await press('◌Posts1');
+    expect(contents()).toContain('No posts available');
+    await press('Profile');
+    await press('◌Photos0');
+    expect(contents()).toContain('No photos available');
+    await press('Open menu');
+    await press('▶Thinkers Video');
+    expect(contents()).toContain('No videos available');
+    await press('Open menu');
+    await press('▤Blog Articles');
+    expect(contents()).toContain('No articles available');
+    await press('Open menu');
+    await press('◉Photos / Audio');
+    expect(contents()).toContain('No media available');
+  });
+  test('deleting from a profile list also updates Home and preserves other posts', async () => {
+    await start();
+    await press('Profile');
+    await press('◌Posts1');
+    await press('•••');
+    await press('Delete');
+    await confirmation('Delete post');
+    expect(contents()).toContain('No posts available');
+    await press('⌂Home');
+    expect(contents()).toContain('No live posts');
+  });
+  test('Create explains the public audience and limits publishing to text', async () => {
+    routes['POST /api/post'] = () => response({ status: 'success' });
+    await start();
+    await press('+Create');
+    expect(contents()).toContain('Anyone can see this text post.');
+    await typeIn('Spread your ideas with the Thinkers community', 'Sample');
+    await press('Video');
+    expect(button('Publish publicly').props.disabled).toBe(true);
+    await press('Text');
+    await press('Publish publicly');
+    expect(requests('POST', '/api/post').map(c => c.body)).toEqual([
+      {
+        user_id: 'me',
+        title: '',
+        content: 'Sample',
+        visibility: 'Public',
+        type: 'Post',
+      },
+    ]);
+  });
+});

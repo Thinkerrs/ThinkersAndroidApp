@@ -72,6 +72,45 @@ def enableProguardInReleaseBuilds = false
  */
 def jscFlavor = 'io.github.react-native-community:jsc-android:2026004.+'
 
+// Local verification APKs use the same signing identity as the previous
+// phone test builds. A store release requires explicit external credentials.
+def signingValue = { name ->
+    providers.gradleProperty(name).orElse(providers.environmentVariable(name)).orNull
+}
+def releaseStorePath = signingValue("THINKERSOCIAL_RELEASE_STORE_FILE")
+def releaseStoreFile = releaseStorePath ? file(releaseStorePath) : null
+def releaseStorePassword = signingValue("THINKERSOCIAL_RELEASE_STORE_PASSWORD")
+def releaseKeyAlias = signingValue("THINKERSOCIAL_RELEASE_KEY_ALIAS")
+def releaseKeyPassword = signingValue("THINKERSOCIAL_RELEASE_KEY_PASSWORD")
+
+def signingOverride = providers.gradleProperty("android.injected.signing.store.file").isPresent()
+def checkReleaseKey = tasks.register("checkReleaseKey") {
+    doLast {
+        if (signingOverride) {
+            throw new GradleException("Signing overrides are disabled. Configure the release key as described in android/SIGNING.md.")
+        }
+        if (!releaseStoreFile?.isFile() || !releaseStorePassword || !releaseKeyAlias || !releaseKeyPassword) {
+            throw new GradleException("Release signing is not configured. See android/SIGNING.md or use :app:assembleVerification for phone testing.")
+        }
+        def store = java.security.KeyStore.getInstance(releaseStoreFile, releaseStorePassword.toCharArray())
+        def certificate = store.getCertificate(releaseKeyAlias)
+        if (!store.isKeyEntry(releaseKeyAlias) || !(certificate instanceof java.security.cert.X509Certificate)) {
+            throw new GradleException("The release signing key alias is invalid.")
+        }
+        def subject = certificate.subjectX500Principal.name
+        if (releaseKeyAlias.equalsIgnoreCase('androiddebugkey') ||
+            releaseStoreFile.name.equalsIgnoreCase('debug.keystore') ||
+            subject.toLowerCase(Locale.ROOT).contains('cn=android debug')) {
+            throw new GradleException("An Android debug key cannot sign a store release.")
+        }
+    }
+}
+
+// Cover APK and app bundle builds, including Android Studio builds.
+tasks.matching { it.name in ["preReleaseBuild", "validateSigningRelease"] }.configureEach {
+    dependsOn(checkReleaseKey)
+}
+
 android {
     ndkVersion rootProject.ext.ndkVersion
     buildToolsVersion rootProject.ext.buildToolsVersion
@@ -82,10 +121,16 @@ android {
         applicationId "com.thinkersocial.mobile"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 5
-        versionName "1.2.1"
+        versionCode 6
+        versionName "1.2.2"
     }
     signingConfigs {
+        release {
+            storeFile releaseStoreFile
+            storePassword releaseStorePassword
+            keyAlias releaseKeyAlias
+            keyPassword releaseKeyPassword
+        }
         debug {
             storeFile file('debug.keystore')
             storePassword 'android'
@@ -98,11 +143,16 @@ android {
             signingConfig signingConfigs.debug
         }
         release {
-            // Caution! In production, you need to generate your own keystore file.
-            // see https://reactnative.dev/docs/signed-apk-android.
-            signingConfig signingConfigs.debug
+            signingConfig signingConfigs.release
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
+        }
+        verification {
+            initWith release
+            manifestPlaceholders.usesCleartextTraffic = 'false'
+            matchingFallbacks = ['release']
+            debuggable false
+            signingConfig signingConfigs.debug
         }
     }
 }

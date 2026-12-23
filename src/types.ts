@@ -12,8 +12,7 @@ export type Screen =
   | 'media'
   | 'blog'
   | 'settings'
-  | 'help'
-  | 'emergency';
+  | 'help';
 
 export type FeedTab = 'Global' | 'Friends' | 'Following' | 'Followers';
 

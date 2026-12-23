@@ -21,8 +21,9 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import {colors, roleCopy, Role} from './src/theme';
 import {FeedTab, Screen} from './src/types';
 import {ApiError, Session, login, logout, restoreSession} from './src/auth';
-import {getFeed, getPosts, getRelationIds, getSavedPosts, getActionUsers, RemotePost, searchUsers, getNotifications, getStats, getPrivacy, getUserDetail, getProfile, getProfileTab, uploadProfileImage, getPostComments, addPostComment, toggleSalute, toggleSave, toggleSpread, toggleFollow, getFollowStatus, createPost, reportPost, deletePost, updatePostVisibility, tagPost} from './src/api';
+import {getFeed, getPosts, getRelationIds, getSavedPosts, getActionUsers, RemotePost, searchUsers, getNotifications, getStats, getPrivacy, getUserDetail, getProfile, getProfileTab, uploadProfileImage, getPostComments, addPostComment, toggleSalute, toggleSave, toggleSpread, toggleFollow, getFollowStatus, createPost, reportPost, tagPost} from './src/api';
 import {mediaUrl} from './src/config';
+import {OwnerActions, PostSession, usePostList} from './src/PostManagement';
 import {useProfileEditor} from './src/useProfileEditor';
 import {useMessageThreads} from './src/useMessageThreads';
 import {connectThinkerSocket} from './src/socket';
@@ -44,7 +45,6 @@ const menuItems: Array<{screen: Screen; label: string; icon: string}> = [
   {screen: 'profile', label: 'Profile', icon: '◯'},
   {screen: 'settings', label: 'Settings', icon: '⚙'},
   {screen: 'help', label: 'Help', icon: '?'},
-  {screen: 'emergency', label: 'Emergency Services', icon: '⚠'},
 ];
 
 function AppContent() {
@@ -103,7 +103,9 @@ function AppContent() {
       <View style={styles.appRoot}>
         <Header role={session.role} onMenu={() => setDrawerOpen(true)} onSearch={() => navigate('search')} onNotifications={() => navigate('notifications')} />
         <View style={styles.content}>
-          <MainScreen screen={screen} role={session.role} username={session.username} session={session} profileUserId={profileUserId} profilePostsUserId={profilePostsUserId} profileCollection={profileCollection} onNavigate={navigate} onOpenProfile={(id) => { setProfileUserId(id); setScreen('profile'); }} onOpenProfilePosts={(id) => { setProfilePostsUserId(id); setScreen('profilePosts'); }} onOpenProfileCollection={(id, section) => { setProfilePostsUserId(id); setProfileCollection(section); setScreen('profileCollection'); }} />
+          <PostSession key={session.userId}>
+            <MainScreen screen={screen} role={session.role} username={session.username} session={session} profileUserId={profileUserId} profilePostsUserId={profilePostsUserId} profileCollection={profileCollection} onNavigate={navigate} onOpenProfile={(id) => { setProfileUserId(id); setScreen('profile'); }} onOpenProfilePosts={(id) => { setProfilePostsUserId(id); setScreen('profilePosts'); }} onOpenProfileCollection={(id, section) => { setProfilePostsUserId(id); setProfileCollection(section); setScreen('profileCollection'); }} />
+          </PostSession>
         </View>
         <BottomNav screen={screen} onNavigate={navigate} />
         {drawerOpen && (
@@ -220,7 +222,7 @@ function MainScreen({screen, role, username, session, profileUserId, profilePost
     case 'search': return <SearchScreen role={role} token={session.token} onOpenProfile={onOpenProfile} />;
     case 'create': return <CreateScreen token={session.token} userId={session.userId} />;
     case 'messages': return <LiveMessagesScreen key={session.userId} token={session.token} userId={session.userId} />;
-    case 'notifications': return <LiveNotificationsScreen token={session.token} userId={session.userId} onEmergency={() => onNavigate('emergency')} />;
+    case 'notifications': return <LiveNotificationsScreen token={session.token} userId={session.userId} />;
     case 'profile': return <LiveProfileScreen role={role} username={username} token={session.token} userId={profileUserId || session.userId} ownUserId={session.userId} onNavigate={onNavigate} onOpenProfilePosts={onOpenProfilePosts} onOpenProfileCollection={onOpenProfileCollection} />;
     case 'profilePosts': return <ProfilePostsScreen token={session.token} viewerId={session.userId} profileUserId={profilePostsUserId || session.userId} onOpenProfile={onOpenProfile} />;
     case 'profileCollection': return <ProfileCollectionScreen token={session.token} viewerId={session.userId} profileUserId={profilePostsUserId || session.userId} section={profileCollection || 'Posts'} />;
@@ -230,14 +232,13 @@ function MainScreen({screen, role, username, session, profileUserId, profilePost
     case 'blog': return <LiveBlogScreen token={session.token} userId={session.userId} />;
     case 'settings': return <LiveSettingsScreen token={session.token} userId={session.userId} />;
     case 'help': return <SimpleScreen title="Help" text="Find answers, report an issue, or contact Thinkers support." />;
-    case 'emergency': return <EmergencyScreen />;
     default: return <HomeScreen role={role} token={session.token} userId={session.userId} profilePicture={session.profilePicture} onCreate={() => onNavigate('create')} onOpenProfile={onOpenProfile} />;
   }
 }
 
 function HomeScreen({role, token, userId, profilePicture, onCreate, onOpenProfile}: {role: Role; token: string; userId: string; profilePicture?: string | null; onCreate: () => void; onOpenProfile: (id: string) => void}) {
   const [tab, setTab] = useState<FeedTab>('Global');
-  const [posts, setPosts] = useState<CardPost[]>([]);
+  const [posts, setPosts] = usePostList<CardPost>();
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
@@ -280,7 +281,7 @@ function HomeScreen({role, token, userId, profilePicture, onCreate, onOpenProfil
       setLoading(false);
       setLoadingMore(false);
     }
-  }, [tab, token, userId]);
+  }, [tab, token, userId, setPosts]);
 
   useEffect(() => { setPage(1); setHasMore(false); loadPage(1, false); }, [loadPage]);
 
@@ -290,7 +291,7 @@ function HomeScreen({role, token, userId, profilePicture, onCreate, onOpenProfil
     <View style={styles.tabRow}>{(['Global', 'Friends', 'Following', 'Followers'] as FeedTab[]).map(item => <Pressable key={item} onPress={() => setTab(item)} style={[styles.feedTab, tab === item && styles.feedTabActive]}><Text style={[styles.feedTabText, tab === item && styles.feedTabTextActive]}>{item}</Text></Pressable>)}</View>
     <Text style={styles.sectionHint}>{loading ? 'Loading your live Thinkers feed…' : error || (tab === 'Global' ? 'Curated community content, including posts you have spread.' : `${tab} posts from your live connections`)}</Text>
     {!loading && !error && posts.length === 0 ? <View style={styles.emptyState}><Text style={styles.emptyTitle}>No {tab === 'Global' ? 'live' : tab.toLowerCase()} posts</Text><Text style={styles.mutedText}>{tab === 'Global' ? 'Posts from the Thinkers API will appear here.' : `No posts were found from your ${tab.toLowerCase()}.`}</Text></View> : null}
-    {posts.map((post, index) => <PostCard key={`${post.postId || post.name}-${index}`} post={post} token={token} userId={userId} onOpenProfile={onOpenProfile} onChanged={() => loadPage(1, false)} />)}
+    {posts.map((post, index) => <PostCard key={post.postId || `${post.name}-${index}`} post={post} token={token} userId={userId} onOpenProfile={onOpenProfile} onChanged={() => loadPage(1, false)} />)}
     {!loading && !error && hasMore ? <Pressable style={styles.loadMoreButton} onPress={() => loadPage(page + 1, true)} disabled={loadingMore}><Text style={styles.loadMoreText}>{loadingMore ? 'Loading…' : 'Load more'}</Text></Pressable> : null}
   </ScrollView>;
 }
@@ -365,6 +366,7 @@ function PostCard({post, token, userId, onOpenProfile, onChanged}: {post: CardPo
   const [actionUsersOpen, setActionUsersOpen] = useState(false);
   useEffect(() => { if (post.originalOwnerId && !post.originalProfilePicture) getUserDetail(token, post.originalOwnerId, userId).then(detail => setState(current => ({...current, name: detail.user?.fullName || detail.user?.username || current.name, profilePicture: detail.user?.profilePicture || current.profilePicture, role: (detail.user?.user_role || detail.user?.role || current.role) as Role, originalName: detail.user?.fullName || detail.user?.username || current.originalName, originalProfilePicture: detail.user?.profilePicture, originalRole: (detail.user?.user_role || detail.user?.role || current.originalRole) as Role}))).catch(() => undefined); }, [post.originalOwnerId, post.originalProfilePicture, token, userId]);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [managing, setManaging] = useState(false);
   const [tagTarget, setTagTarget] = useState('');
   const [commentOpen, setCommentOpen] = useState(false);
   const [commentText, setCommentText] = useState('');
@@ -384,10 +386,8 @@ function PostCard({post, token, userId, onOpenProfile, onChanged}: {post: CardPo
   const submitComment = async () => { if (!state.postId || !commentText.trim()) return; try { await addPostComment(token, userId, state.postId, commentText.trim()); setCommentText(''); const response = await getPostComments(token, state.postId); setComments(response.compliments || []); setState(current => ({...current, salutes: current.salutes})); } catch (error) { Alert.alert('Comment failed', error instanceof Error ? error.message : 'Please try again.'); } };
   const owner = state.ownerId === userId;
   const report = async () => { if (!state.postId) return; try { await reportPost(token, state.postId, 'Other'); setMenuOpen(false); Alert.alert('Reported', 'Thank you. The post has been reported.'); } catch (error) { Alert.alert('Report failed', error instanceof Error ? error.message : 'Please try again.'); } };
-  const remove = async () => { if (!state.postId) return; try { await deletePost(token, state.postId); setMenuOpen(false); Alert.alert('Deleted', 'Your post was deleted.'); } catch (error) { Alert.alert('Delete failed', error instanceof Error ? error.message : 'Please try again.'); } };
-  const visibility = async () => { if (!state.postId) return; const next = state.visibility === 'Public' ? 'Friends/Followers' : state.visibility === 'Friends/Followers' ? 'Lock' : 'Public'; try { await updatePostVisibility(token, state.postId, next); setState(current => ({...current, visibility: next})); setMenuOpen(false); } catch (error) { Alert.alert('Visibility update failed', error instanceof Error ? error.message : 'Please try again.'); } };
   const tag = async () => { if (!state.postId || !tagTarget.trim()) return; try { await tagPost(token, state.postId, tagTarget.trim(), userId); setTagTarget(''); Alert.alert('Tagged', 'The user was tagged on this post.'); } catch (error) { Alert.alert('Tag failed', error instanceof Error ? error.message : 'Please try again.'); } };
-  return <><View style={styles.card}><View style={styles.postHeaderRow}><Pressable style={[styles.postHeader, styles.postHeaderAuthor]} onPress={() => state.ownerId && onOpenProfile?.(state.ownerId)}><Avatar name={state.name} role={state.role} profilePicture={state.profilePicture} /><View style={styles.flex}><Text style={styles.postName}>{state.name}</Text><Text style={[styles.postMeta, {color: colors.roles[state.role]}]}>Posted {state.time} · {roleInitial(state.role)} {state.role}</Text><Text style={styles.postTypeLabel}>{state.postLabel}</Text></View></Pressable><Pressable style={styles.moreButton} onPress={() => setMenuOpen(value => !value)}><Text style={styles.more}>•••</Text></Pressable></View>{menuOpen ? <View style={styles.actionMenu}>{owner ? <><Pressable onPress={visibility}><Text style={styles.menuAction}>Edit Visibility ({state.visibility || 'Public'})</Text></Pressable><Pressable onPress={remove}><Text style={styles.menuAction}>Delete</Text></Pressable></> : <Pressable onPress={report}><Text style={styles.menuAction}>Report</Text></Pressable>}<TextInput style={styles.tagInput} placeholder="User ID to tag" value={tagTarget} onChangeText={setTagTarget} placeholderTextColor="#98A2B3" /><Pressable onPress={tag}><Text style={styles.menuAction}>Tag</Text></Pressable></View> : null}<LinkedPostText text={state.text} />{state.mediaFilename && state.contentType === 'picture' ? <Pressable onPress={() => setImageOpen(true)} accessibilityRole="button" accessibilityLabel="Open shared Thinkers photo"><Image source={{uri: mediaUrl(state.mediaFilename)}} style={styles.remoteImage} resizeMode="cover" accessibilityLabel="Shared Thinkers photo" /></Pressable> : null}{state.mediaFilename && state.contentType === 'video' ? <Video source={{uri: mediaUrl(state.mediaFilename)}} style={styles.remoteVideo} controls resizeMode="contain" /> : null}{state.mediaFilename && state.contentType === 'audio' ? <Video source={{uri: mediaUrl(state.mediaFilename)}} style={styles.audioPlayer} controls /> : null}{state.type === 'Blog' && !state.mediaFilename && <View style={styles.blogPreview}><Text style={styles.blogTitle}>Blog article</Text><Text style={styles.blogText}>Read the full article in Thinkers.</Text></View>}<View style={styles.actionRow}><Pressable onPress={() => act('salute')}><Text style={[styles.action, state.saluted && {color: colors.action}]}>♡ Salute {state.salutes || 0}</Text></Pressable><Pressable onPress={() => act('hate')}><Text style={[styles.action, state.hated && {color: colors.danger}]}>☹ Hate {state.hates || 0}</Text></Pressable><Pressable onPress={toggleComments}><Text style={styles.action}>◌ Compliment {comments.length || state.compliments || 0}</Text></Pressable><View style={[styles.spreadAction]}><Pressable onPress={() => act('spread')}><Text style={[styles.action, state.spread && {color: colors.primary}]}>↗ Spread</Text></Pressable><Pressable onPress={() => setActionUsersOpen(true)}><Text style={styles.actionCount}>{state.spreads || 0}</Text></Pressable></View><Pressable onPress={() => act('save')}><Text style={[styles.action, state.saved && {color: colors.primary}]}>▱ Save {state.saves || 0}</Text></Pressable></View>{commentOpen ? <View style={styles.commentBox}><TextInput style={styles.commentInput} placeholder="Write a compliment..." value={commentText} onChangeText={setCommentText} placeholderTextColor="#98A2B3" /><Pressable style={styles.commentButton} onPress={submitComment}><Text style={styles.commentButtonText}>Post</Text></Pressable>{comments.slice(0, 3).map((comment, commentIndex) => <Text key={comment._id || commentIndex} style={styles.commentText}><Text style={styles.commentAuthor}>{comment.user?.fullName || comment.user?.username || 'Thinkers member'}: </Text>{comment.reply}</Text>)}</View> : null}</View><ActionUsersModal visible={actionUsersOpen} postId={state.postId} token={token} action="spread" onClose={() => setActionUsersOpen(false)} onOpenProfile={onOpenProfile} /><MediaViewer visible={imageOpen} uri={state.mediaFilename ? mediaUrl(state.mediaFilename) : ''} onClose={() => setImageOpen(false)} /></>;
+  return <><View style={styles.card}><View style={styles.postHeaderRow}><Pressable style={[styles.postHeader, styles.postHeaderAuthor]} onPress={() => state.ownerId && onOpenProfile?.(state.ownerId)}><Avatar name={state.name} role={state.role} profilePicture={state.profilePicture} /><View style={styles.flex}><Text style={styles.postName}>{state.name}</Text><Text style={[styles.postMeta, {color: colors.roles[state.role]}]}>Posted {state.time} · {roleInitial(state.role)} {state.role}</Text><Text style={styles.postTypeLabel}>{state.postLabel}</Text></View></Pressable><Pressable accessibilityRole="button" accessibilityLabel="Post options" disabled={managing} style={styles.moreButton} onPress={() => setMenuOpen(value => !value)}><Text style={styles.more}>•••</Text></Pressable></View>{menuOpen ? <View style={styles.actionMenu}>{owner ? (state.postId ? <OwnerActions token={token} postId={state.postId} visibility={state.visibility} onBusy={setManaging} onSaved={value=>{setState(current=>({...current,visibility:value}));setMenuOpen(false);}}/> : <Text style={styles.mutedText}>Post options unavailable.</Text>) : <Pressable onPress={report}><Text style={styles.menuAction}>Report</Text></Pressable>}<TextInput style={styles.tagInput} placeholder="User ID to tag" value={tagTarget} onChangeText={setTagTarget} placeholderTextColor="#98A2B3" /><Pressable disabled={managing} onPress={tag}><Text style={styles.menuAction}>Tag</Text></Pressable></View> : null}<LinkedPostText text={state.text} />{state.mediaFilename && state.contentType === 'picture' ? <Pressable onPress={() => setImageOpen(true)} accessibilityRole="button" accessibilityLabel="Open shared Thinkers photo"><Image source={{uri: mediaUrl(state.mediaFilename)}} style={styles.remoteImage} resizeMode="cover" accessibilityLabel="Shared Thinkers photo" /></Pressable> : null}{state.mediaFilename && state.contentType === 'video' ? <Video source={{uri: mediaUrl(state.mediaFilename)}} style={styles.remoteVideo} controls resizeMode="contain" /> : null}{state.mediaFilename && state.contentType === 'audio' ? <Video source={{uri: mediaUrl(state.mediaFilename)}} style={styles.audioPlayer} controls /> : null}{state.type === 'Blog' && !state.mediaFilename && <View style={styles.blogPreview}><Text style={styles.blogTitle}>Blog article</Text><Text style={styles.blogText}>Read the full article in Thinkers.</Text></View>}<View style={styles.actionRow}><Pressable onPress={() => act('salute')}><Text style={[styles.action, state.saluted && {color: colors.action}]}>♡ Salute {state.salutes || 0}</Text></Pressable><Pressable onPress={() => act('hate')}><Text style={[styles.action, state.hated && {color: colors.danger}]}>☹ Hate {state.hates || 0}</Text></Pressable><Pressable onPress={toggleComments}><Text style={styles.action}>◌ Compliment {comments.length || state.compliments || 0}</Text></Pressable><View style={[styles.spreadAction]}><Pressable onPress={() => act('spread')}><Text style={[styles.action, state.spread && {color: colors.primary}]}>↗ Spread</Text></Pressable><Pressable onPress={() => setActionUsersOpen(true)}><Text style={styles.actionCount}>{state.spreads || 0}</Text></Pressable></View><Pressable onPress={() => act('save')}><Text style={[styles.action, state.saved && {color: colors.primary}]}>▱ Save {state.saves || 0}</Text></Pressable></View>{commentOpen ? <View style={styles.commentBox}><TextInput style={styles.commentInput} placeholder="Write a compliment..." value={commentText} onChangeText={setCommentText} placeholderTextColor="#98A2B3" /><Pressable style={styles.commentButton} onPress={submitComment}><Text style={styles.commentButtonText}>Post</Text></Pressable>{comments.slice(0, 3).map((comment, commentIndex) => <Text key={comment._id || commentIndex} style={styles.commentText}><Text style={styles.commentAuthor}>{comment.user?.fullName || comment.user?.username || 'Thinkers member'}: </Text>{comment.reply}</Text>)}</View> : null}</View><ActionUsersModal visible={actionUsersOpen} postId={state.postId} token={token} action="spread" onClose={() => setActionUsersOpen(false)} onOpenProfile={onOpenProfile} /><MediaViewer visible={imageOpen} uri={state.mediaFilename ? mediaUrl(state.mediaFilename) : ''} onClose={() => setImageOpen(false)} /></>;
 }
 
 // Legacy visual reference retained while the live search implementation is exercised.
@@ -413,7 +413,130 @@ function Avatar({name, role, profilePicture, small = false}: {name: string; role
   return <View style={[small ? styles.profileAvatarSmall : styles.avatar, {backgroundColor: `${color}22`, borderColor: color}, profilePicture ? styles.avatarRing : styles.avatarNoRing]}>{profilePicture ? <Image accessibilityLabel={name} source={{uri: mediaUrl(profilePicture)}} style={small ? styles.avatarImageSmall : styles.avatarImage} /> : <Text style={[styles.avatarText, {color}]}>{roleInitial(role)}</Text>}</View>;
 }
 
-function CreateScreen({token, userId}: {token: string; userId: string}) { const [type, setType] = useState('Text'); const [title, setTitle] = useState(''); const [content, setContent] = useState(''); const [drafts, setDrafts] = useState<Array<{title: string; content: string; type: string}>>([]); const [busy, setBusy] = useState(false); useEffect(() => { AsyncStorage.getItem('@thinkersocial/drafts').then(value => { if (value) setDrafts(JSON.parse(value)); }).catch(() => undefined); }, []); const saveDraft = async () => { const next = [...drafts, {title, content, type}]; setDrafts(next); await AsyncStorage.setItem('@thinkersocial/drafts', JSON.stringify(next)); Alert.alert('Draft saved', 'Your draft is available in Drafts.'); }; const publish = async () => { if (!content.trim()) { Alert.alert('Missing content', 'Add content before publishing.'); return; } setBusy(true); try { await createPost(token, userId, content.trim(), title.trim()); Alert.alert('Published', 'Your post was published to ThinkerSocial.'); setTitle(''); setContent(''); } catch (error) { Alert.alert('Publish failed', error instanceof Error ? error.message : 'Please try again.'); } finally { setBusy(false); } }; return <ScrollView contentContainerStyle={styles.screenPad}><View style={styles.greetingRow}><Text style={styles.screenHeading}>Create</Text><Pressable onPress={() => Alert.alert('Drafts', drafts.length ? `${drafts.length} saved draft(s) available on this device.` : 'No saved drafts yet.')}><Text style={styles.linkText}>Drafts ({drafts.length})</Text></Pressable></View><View style={styles.chipRow}>{['Text', 'Image', 'Audio', 'Video', 'Blog'].map(item => <Pressable key={item} onPress={() => setType(item)} style={[styles.contentType, type === item && styles.contentTypeActive]}><Text style={type === item ? styles.contentTypeTextActive : styles.contentTypeText}>{item}</Text></Pressable>)}</View><Text style={styles.fieldLabel}>Title</Text><TextInput style={styles.input} placeholder="Give your content a clear title" value={title} onChangeText={setTitle} /><Text style={styles.fieldLabel}>Content</Text><TextInput style={[styles.input, styles.multiline]} placeholder="Spread your ideas with the Thinkers community" value={content} onChangeText={setContent} multiline textAlignVertical="top" />{type === 'Video' && <View style={styles.infoBox}><Text style={styles.infoText}>Video upload can be added from the media picker.</Text></View>}<View style={styles.buttonRow}><Pressable style={styles.secondaryButton} onPress={saveDraft}><Text style={styles.secondaryButtonText}>Save draft</Text></Pressable><Pressable style={[styles.primaryButtonSmall, busy && styles.buttonDisabled]} onPress={publish} disabled={busy}><Text style={styles.primaryButtonText}>{busy ? 'Publishing…' : 'Publish'}</Text></Pressable></View></ScrollView>; }
+function CreateScreen({ token, userId }: { token: string; userId: string }) {
+  const [type, setType] = useState('Text');
+  const [title, setTitle] = useState('');
+  const [content, setContent] = useState('');
+  const [drafts, setDrafts] = useState<
+    Array<{ title: string; content: string; type: string }>
+  >([]);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    AsyncStorage.getItem('@thinkersocial/drafts')
+      .then(value => {
+        if (value) setDrafts(JSON.parse(value));
+      })
+      .catch(() => undefined);
+  }, []);
+  const saveDraft = async () => {
+    const next = [...drafts, { title, content, type }];
+    setDrafts(next);
+    await AsyncStorage.setItem('@thinkersocial/drafts', JSON.stringify(next));
+    Alert.alert('Draft saved', 'Your draft is available in Drafts.');
+  };
+  const publish = async () => {
+    if (type !== 'Text' || busy) return;
+    if (!content.trim()) {
+      Alert.alert('Missing content', 'Add content before publishing.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await createPost(token, userId, content.trim(), title.trim());
+      Alert.alert('Published', 'Your post was published to ThinkerSocial.');
+      setTitle('');
+      setContent('');
+    } catch (error) {
+      Alert.alert(
+        'Publish failed',
+        error instanceof Error ? error.message : 'Please try again.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <ScrollView contentContainerStyle={styles.screenPad}>
+      <View style={styles.greetingRow}>
+        <Text style={styles.screenHeading}>Create</Text>
+        <Pressable
+          onPress={() =>
+            Alert.alert(
+              'Drafts',
+              drafts.length
+                ? `${drafts.length} saved draft(s) available on this device.`
+                : 'No saved drafts yet.',
+            )
+          }
+        >
+          <Text style={styles.linkText}>Drafts ({drafts.length})</Text>
+        </Pressable>
+      </View>
+      <View style={styles.chipRow}>
+        {['Text', 'Image', 'Audio', 'Video', 'Blog'].map(item => (
+          <Pressable
+            key={item}
+            onPress={() => setType(item)}
+            style={[
+              styles.contentType,
+              type === item && styles.contentTypeActive,
+            ]}
+          >
+            <Text
+              style={
+                type === item
+                  ? styles.contentTypeTextActive
+                  : styles.contentTypeText
+              }
+            >
+              {item}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+      <Text style={styles.fieldLabel}>Title</Text>
+      <TextInput
+        style={styles.input}
+        placeholder="Give your content a clear title"
+        value={title}
+        onChangeText={setTitle}
+      />
+      <Text style={styles.fieldLabel}>Content</Text>
+      <TextInput
+        style={[styles.input, styles.multiline]}
+        placeholder="Spread your ideas with the Thinkers community"
+        value={content}
+        onChangeText={setContent}
+        multiline
+        textAlignVertical="top"
+      />
+      <View style={styles.infoBox}>
+        <Text style={styles.infoText}>
+          {type === 'Text'
+            ? 'Anyone can see this text post.'
+            : 'Only public text posts can be published in this version. Select Text to publish or save a draft.'}
+        </Text>
+      </View>
+      <View style={styles.buttonRow}>
+        <Pressable style={styles.secondaryButton} onPress={saveDraft}>
+          <Text style={styles.secondaryButtonText}>Save draft</Text>
+        </Pressable>
+        <Pressable
+          style={[
+            styles.primaryButtonSmall,
+            (busy || type !== 'Text') && styles.buttonDisabled,
+          ]}
+          onPress={publish}
+          disabled={busy || type !== 'Text'}
+        >
+          <Text style={styles.primaryButtonText}>
+            {busy ? 'Publishing…' : 'Publish publicly'}
+          </Text>
+        </Pressable>
+      </View>
+    </ScrollView>
+  );
+}
 
 function LiveMessagesScreen({
   token,
@@ -565,7 +688,59 @@ function LiveMessagesScreen({
   );
 }
 
-function LiveNotificationsScreen({token, userId, onEmergency}: {token: string; userId: string; onEmergency: () => void}) { const [items, setItems] = useState<Array<{_id?: string; title?: string; message?: string; actorDetail?: {fullName?: string}}>>([]); useEffect(() => { getNotifications(token, userId).then(response => setItems(response.data || [])).catch(() => setItems([])); }, [token, userId]); return <ScrollView contentContainerStyle={styles.screenPad}><Text style={styles.screenHeading}>Notifications</Text><Text style={styles.screenSubheading}>Live activity from your Thinkers account.</Text>{items.length ? items.map((item, index) => <View key={item._id || `${item.title}-${index}`} style={styles.notificationRow}><Text style={styles.notificationIcon}>◌</Text><View style={styles.flex}><Text style={styles.postName}>{item.title || item.message || 'New Thinkers activity'}</Text><Text style={styles.mutedText}>{item.actorDetail?.fullName || 'Thinkers'} sent an update</Text></View><View style={styles.unreadDot} /></View>) : <View style={styles.emptyState}><Text style={styles.emptyTitle}>You’re all caught up</Text><Text style={styles.mutedText}>New activity will appear here.</Text></View>}<Pressable style={styles.emergencyButton} onPress={onEmergency}><Text style={styles.emergencyText}>⚠  Emergency services</Text></Pressable></ScrollView>; }
+function LiveNotificationsScreen({
+  token,
+  userId,
+}: {
+  token: string;
+  userId: string;
+}) {
+  const [items, setItems] = useState<
+    Array<{
+      _id?: string;
+      title?: string;
+      message?: string;
+      actorDetail?: { fullName?: string };
+    }>
+  >([]);
+  useEffect(() => {
+    getNotifications(token, userId)
+      .then(response => setItems(response.data || []))
+      .catch(() => setItems([]));
+  }, [token, userId]);
+  return (
+    <ScrollView contentContainerStyle={styles.screenPad}>
+      <Text style={styles.screenHeading}>Notifications</Text>
+      <Text style={styles.screenSubheading}>
+        Live activity from your Thinkers account.
+      </Text>
+      {items.length ? (
+        items.map((item, index) => (
+          <View
+            key={item._id || `${item.title}-${index}`}
+            style={styles.notificationRow}
+          >
+            <Text style={styles.notificationIcon}>◌</Text>
+            <View style={styles.flex}>
+              <Text style={styles.postName}>
+                {item.title || item.message || 'New Thinkers activity'}
+              </Text>
+              <Text style={styles.mutedText}>
+                {item.actorDetail?.fullName || 'Thinkers'} sent an update
+              </Text>
+            </View>
+            <View style={styles.unreadDot} />
+          </View>
+        ))
+      ) : (
+        <View style={styles.emptyState}>
+          <Text style={styles.emptyTitle}>You’re all caught up</Text>
+          <Text style={styles.mutedText}>New activity will appear here.</Text>
+        </View>
+      )}
+    </ScrollView>
+  );
+}
 
 function LiveProfileScreen({role, username, token, userId, ownUserId, onNavigate, onOpenProfilePosts, onOpenProfileCollection}: {role: Role; username: string; token: string; userId: string; ownUserId: string; onNavigate: (screen: Screen) => void; onOpenProfilePosts: (id: string) => void; onOpenProfileCollection: (id: string, section: string) => void}) {
   const [counts, setCounts] = useState<Record<string, number>>({});
@@ -790,17 +965,17 @@ function EditRoleProfileScreen({
   );
 }
 
-function ProfilePostsScreen({token, viewerId, profileUserId}: {token: string; viewerId: string; profileUserId: string; onOpenProfile?: (id: string) => void}) { const [posts, setPosts] = useState<RemotePost[]>([]); useEffect(() => { getPosts(token, viewerId, {ownerId: profileUserId, fromPage: 'profilePosts'}).then(response => setPosts(response.posts || [])).catch(() => setPosts([])); }, [token, viewerId, profileUserId]); return <ScrollView contentContainerStyle={styles.screenPad}><Text style={styles.screenHeading}>Posts</Text><Text style={styles.screenSubheading}>Posts published by this profile.</Text>{posts.length ? posts.map((post, index) => <RemotePostCard key={post._id || index} post={post} token={token} userId={viewerId} />) : <View style={styles.emptyState}><Text style={styles.emptyTitle}>No posts available</Text><Text style={styles.mutedText}>This profile has no visible posts.</Text></View>}</ScrollView>; }
+function ProfilePostsScreen({token, viewerId, profileUserId}: {token: string; viewerId: string; profileUserId: string; onOpenProfile?: (id: string) => void}) { const [posts, setPosts] = usePostList<RemotePost>(); useEffect(() => { getPosts(token, viewerId, {ownerId: profileUserId, fromPage: 'profilePosts'}).then(response => setPosts(response.posts || [])).catch(() => setPosts([])); }, [token, viewerId, profileUserId, setPosts]); return <ScrollView contentContainerStyle={styles.screenPad}><Text style={styles.screenHeading}>Posts</Text><Text style={styles.screenSubheading}>Posts published by this profile.</Text>{posts.length ? posts.map((post, index) => <RemotePostCard key={post._id || post.post_id || index} post={post} token={token} userId={viewerId} />) : <View style={styles.emptyState}><Text style={styles.emptyTitle}>No posts available</Text><Text style={styles.mutedText}>This profile has no visible posts.</Text></View>}</ScrollView>; }
 
-function ProfileCollectionScreen({token, viewerId, profileUserId, section}: {token: string; viewerId: string; profileUserId: string; section: string}) { const [posts, setPosts] = useState<RemotePost[]>([]); const [people, setPeople] = useState<Array<{id: string; name: string; role: Role; picture?: string | null}>>([]); useEffect(() => { setPeople([]); if (['Followings', 'Followers', 'Friends'].includes(section)) { getRelationIds(token, profileUserId, section.toLowerCase() as 'friends' | 'following' | 'followers').then(ids => Promise.all(ids.map((id: string) => getUserDetail(token, id, viewerId).then(detail => ({id, name: detail.user?.fullName || detail.user?.username || 'Thinkers member', role: (detail.user?.user_role || detail.user?.role || 'Socializer') as Role, picture: detail.user?.profilePicture})).catch(() => null))).then(items => setPeople(items.filter(Boolean) as Array<{id: string; name: string; role: Role; picture?: string | null}>))).catch(() => setPeople([])); return; } const request = section === 'Saved' ? getSavedPosts(token, viewerId, profileUserId) : section === 'Blogs' ? getPosts(token, viewerId, {ownerId: profileUserId, type: 'Blog', fromPage: 'profileBlogs'}) : section === 'Photos' ? getPosts(token, viewerId, {ownerId: profileUserId, contentType: 'picture', fromPage: 'profilePhotos'}) : section === 'Audio' ? getPosts(token, viewerId, {ownerId: profileUserId, contentType: 'audio', fromPage: 'profileAudios'}) : section === 'Videos' ? getPosts(token, viewerId, {ownerId: profileUserId, contentType: 'video', fromPage: 'profileVideos'}) : getPosts(token, viewerId, {ownerId: profileUserId, fromPage: 'profilePosts'}); request.then(response => setPosts(response.posts || [])).catch(() => setPosts([])); }, [token, viewerId, profileUserId, section]); return <ScrollView contentContainerStyle={styles.screenPad}><Text style={styles.screenHeading}>{section}</Text><Text style={styles.screenSubheading}>{section} for this profile.</Text>{people.length ? people.map(person => <View key={person.id} style={styles.card}><Avatar name={person.name} role={person.role} profilePicture={person.picture} /><Text style={styles.postName}>{person.name}</Text><Text style={styles.mutedText}>{roleInitial(person.role)} · {person.role}</Text></View>) : posts.length ? posts.map((post, index) => <RemotePostCard key={post._id || index} post={post} token={token} userId={viewerId} />) : <View style={styles.emptyState}><Text style={styles.emptyTitle}>No {section.toLowerCase()} available</Text><Text style={styles.mutedText}>This profile has no visible {section.toLowerCase()}.</Text></View>}</ScrollView>; }
+function ProfileCollectionScreen({token, viewerId, profileUserId, section}: {token: string; viewerId: string; profileUserId: string; section: string}) { const [posts, setPosts] = usePostList<RemotePost>(); const [people, setPeople] = useState<Array<{id: string; name: string; role: Role; picture?: string | null}>>([]); useEffect(() => { setPeople([]); if (['Followings', 'Followers', 'Friends'].includes(section)) { getRelationIds(token, profileUserId, section.toLowerCase() as 'friends' | 'following' | 'followers').then(ids => Promise.all(ids.map((id: string) => getUserDetail(token, id, viewerId).then(detail => ({id, name: detail.user?.fullName || detail.user?.username || 'Thinkers member', role: (detail.user?.user_role || detail.user?.role || 'Socializer') as Role, picture: detail.user?.profilePicture})).catch(() => null))).then(items => setPeople(items.filter(Boolean) as Array<{id: string; name: string; role: Role; picture?: string | null}>))).catch(() => setPeople([])); return; } const request = section === 'Saved' ? getSavedPosts(token, viewerId, profileUserId) : section === 'Blogs' ? getPosts(token, viewerId, {ownerId: profileUserId, type: 'Blog', fromPage: 'profileBlogs'}) : section === 'Photos' ? getPosts(token, viewerId, {ownerId: profileUserId, contentType: 'picture', fromPage: 'profilePhotos'}) : section === 'Audio' ? getPosts(token, viewerId, {ownerId: profileUserId, contentType: 'audio', fromPage: 'profileAudios'}) : section === 'Videos' ? getPosts(token, viewerId, {ownerId: profileUserId, contentType: 'video', fromPage: 'profileVideos'}) : getPosts(token, viewerId, {ownerId: profileUserId, fromPage: 'profilePosts'}); request.then(response => setPosts(response.posts || [])).catch(() => setPosts([])); }, [token, viewerId, profileUserId, section, setPosts]); return <ScrollView contentContainerStyle={styles.screenPad}><Text style={styles.screenHeading}>{section}</Text><Text style={styles.screenSubheading}>{section} for this profile.</Text>{people.length ? people.map(person => <View key={person.id} style={styles.card}><Avatar name={person.name} role={person.role} profilePicture={person.picture} /><Text style={styles.postName}>{person.name}</Text><Text style={styles.mutedText}>{roleInitial(person.role)} · {person.role}</Text></View>) : posts.length ? posts.map((post, index) => <RemotePostCard key={post._id || post.post_id || index} post={post} token={token} userId={viewerId} />) : <View style={styles.emptyState}><Text style={styles.emptyTitle}>No {section.toLowerCase()} available</Text><Text style={styles.mutedText}>This profile has no visible {section.toLowerCase()}.</Text></View>}</ScrollView>; }
 
 
 
-function LiveVideoScreen({token, userId}: {token: string; userId: string}) { const [posts, setPosts] = useState<RemotePost[]>([]); useEffect(() => { getPosts(token, userId, {contentType: 'video', fromPage: 'profileVideos'}).then(response => setPosts(response.posts || [])).catch(() => setPosts([])); }, [token, userId]); return <ScrollView contentContainerStyle={styles.screenPad}><Text style={styles.screenHeading}>Thinkers Video</Text><Text style={styles.screenSubheading}>Real videos shared by the Thinkers community.</Text>{posts.length ? posts.map((post, index) => <RemotePostCard key={post._id || index} post={post} token={token} userId={userId} />) : <View style={styles.emptyState}><Text style={styles.emptyTitle}>No videos available</Text><Text style={styles.mutedText}>Published videos will appear here.</Text></View>}</ScrollView>; }
+function LiveVideoScreen({token, userId}: {token: string; userId: string}) { const [posts, setPosts] = usePostList<RemotePost>(); useEffect(() => { getPosts(token, userId, {contentType: 'video', fromPage: 'profileVideos'}).then(response => setPosts(response.posts || [])).catch(() => setPosts([])); }, [token, userId, setPosts]); return <ScrollView contentContainerStyle={styles.screenPad}><Text style={styles.screenHeading}>Thinkers Video</Text><Text style={styles.screenSubheading}>Real videos shared by the Thinkers community.</Text>{posts.length ? posts.map((post, index) => <RemotePostCard key={post._id || post.post_id || index} post={post} token={token} userId={userId} />) : <View style={styles.emptyState}><Text style={styles.emptyTitle}>No videos available</Text><Text style={styles.mutedText}>Published videos will appear here.</Text></View>}</ScrollView>; }
 
-function LiveMediaScreen({token, userId}: {token: string; userId: string}) { const [posts, setPosts] = useState<RemotePost[]>([]); useEffect(() => { Promise.all([getPosts(token, userId, {contentType: 'picture'}), getPosts(token, userId, {contentType: 'audio'})]).then(([pictures, audio]) => setPosts([...(pictures.posts || []), ...(audio.posts || [])])).catch(() => setPosts([])); }, [token, userId]); return <ScrollView contentContainerStyle={styles.screenPad}><Text style={styles.screenHeading}>Photos / Audio</Text><Text style={styles.screenSubheading}>Real photos and audio shared by the Thinkers community.</Text>{posts.length ? posts.map((post, index) => <RemotePostCard key={post._id || index} post={post} token={token} userId={userId} />) : <View style={styles.emptyState}><Text style={styles.emptyTitle}>No media available</Text><Text style={styles.mutedText}>Published photos and audio will appear here.</Text></View>}</ScrollView>; }
+function LiveMediaScreen({token, userId}: {token: string; userId: string}) { const [posts, setPosts] = usePostList<RemotePost>(); useEffect(() => { Promise.all([getPosts(token, userId, {contentType: 'picture'}), getPosts(token, userId, {contentType: 'audio'})]).then(([pictures, audio]) => setPosts([...(pictures.posts || []), ...(audio.posts || [])])).catch(() => setPosts([])); }, [token, userId, setPosts]); return <ScrollView contentContainerStyle={styles.screenPad}><Text style={styles.screenHeading}>Photos / Audio</Text><Text style={styles.screenSubheading}>Real photos and audio shared by the Thinkers community.</Text>{posts.length ? posts.map((post, index) => <RemotePostCard key={post._id || post.post_id || index} post={post} token={token} userId={userId} />) : <View style={styles.emptyState}><Text style={styles.emptyTitle}>No media available</Text><Text style={styles.mutedText}>Published photos and audio will appear here.</Text></View>}</ScrollView>; }
 
-function LiveBlogScreen({token, userId}: {token: string; userId: string}) { const [posts, setPosts] = useState<RemotePost[]>([]); useEffect(() => { Promise.all([getPosts(token, userId, {type: 'Blog'}), getPosts(token, userId, {type: 'Article'})]).then(([blogs, articles]) => setPosts([...(blogs.posts || []), ...(articles.posts || [])])).catch(() => setPosts([])); }, [token, userId]); return <ScrollView contentContainerStyle={styles.screenPad}><Text style={styles.screenHeading}>Blog Articles</Text><Text style={styles.screenSubheading}>Real long-form ideas, research, and opportunities.</Text>{posts.length ? posts.map((post, index) => <RemotePostCard key={post._id || index} post={post} token={token} userId={userId} />) : <View style={styles.emptyState}><Text style={styles.emptyTitle}>No articles available</Text><Text style={styles.mutedText}>Published blogs and articles will appear here.</Text></View>}</ScrollView>; }
+function LiveBlogScreen({token, userId}: {token: string; userId: string}) { const [posts, setPosts] = usePostList<RemotePost>(); useEffect(() => { Promise.all([getPosts(token, userId, {type: 'Blog'}), getPosts(token, userId, {type: 'Article'})]).then(([blogs, articles]) => setPosts([...(blogs.posts || []), ...(articles.posts || [])])).catch(() => setPosts([])); }, [token, userId, setPosts]); return <ScrollView contentContainerStyle={styles.screenPad}><Text style={styles.screenHeading}>Blog Articles</Text><Text style={styles.screenSubheading}>Real long-form ideas, research, and opportunities.</Text>{posts.length ? posts.map((post, index) => <RemotePostCard key={post._id || post.post_id || index} post={post} token={token} userId={userId} />) : <View style={styles.emptyState}><Text style={styles.emptyTitle}>No articles available</Text><Text style={styles.mutedText}>Published blogs and articles will appear here.</Text></View>}</ScrollView>; }
 
 function ActionUsersModal({visible, postId, token, action, onClose, onOpenProfile}: {visible: boolean; postId?: string; token: string; action: 'spread' | 'salute' | 'hate' | 'saved'; onClose: () => void; onOpenProfile?: (id: string) => void}) {
   const [users, setUsers] = useState<Array<{user_id: string; username?: string; fullName?: string; role?: string; user_role?: string; profilePicture?: string | null}>>([]);
@@ -826,7 +1001,6 @@ function MediaViewer({visible, uri, onClose}: {visible: boolean; uri: string; on
 
 function RemotePostCard({post, token, userId}: {post: RemotePost; token: string; userId: string}) { return <PostCard post={toPostCard(post)} token={token} userId={userId} />; }
 
-function EmergencyScreen() { return <ScrollView contentContainerStyle={styles.screenPad}><Text style={styles.screenHeading}>Emergency services</Text><Text style={styles.screenSubheading}>Quick access to emergency support. Location and contact permissions will be requested only when needed.</Text><View style={styles.emergencyPanel}><Text style={styles.emergencyPanelTitle}>Need immediate help?</Text><Text style={styles.mutedText}>Choose a service to continue.</Text>{['Call local emergency services', 'Share your location with a trusted contact', 'Contact Thinkers support'].map(item => <Pressable key={item} style={styles.emergencyOption} onPress={() => Alert.alert('Confirmation required', item)}><Text style={styles.postName}>{item}</Text><Text style={styles.linkText}>Continue →</Text></Pressable>)}</View></ScrollView>; }
 function LiveSettingsScreen({token, userId}: {token: string; userId: string}) { const [loaded, setLoaded] = useState(false); useEffect(() => { getPrivacy(token, userId).finally(() => setLoaded(true)); }, [token, userId]); return <ScrollView contentContainerStyle={styles.screenPad}><Text style={styles.screenHeading}>Settings</Text><Text style={styles.screenSubheading}>Privacy, security, notifications, language, and account controls.</Text><View style={styles.card}><Text style={styles.postName}>Privacy settings</Text><Text style={styles.mutedText}>{loaded ? 'Your privacy settings are connected to your Thinkers account.' : 'Loading account privacy settings…'}</Text></View><View style={styles.card}><Text style={styles.postName}>Security</Text><Text style={styles.mutedText}>JWT-protected API session with secure local persistence.</Text></View><View style={styles.card}><Text style={styles.postName}>Application</Text><Text style={styles.mutedText}>ThinkerSocial · Production API</Text></View></ScrollView>; }
 
 function SimpleScreen({title, text}: {title: string; text: string}) { return <View style={styles.emptyState}><Text style={styles.screenHeading}>{title}</Text><Text style={styles.mutedText}>{text}</Text></View>; }
@@ -858,8 +1032,8 @@ const styles = StyleSheet.create({
   card: {backgroundColor: colors.surface, borderRadius: 16, padding: 14, marginBottom: 12, borderWidth: 1, borderColor: colors.border}, postHeaderRow: {flexDirection: 'row', alignItems: 'center', marginBottom: 10}, postHeader: {flexDirection: 'row', alignItems: 'center'}, postHeaderAuthor: {flex: 1, minWidth: 0}, postName: {fontSize: 14, fontWeight: '800', color: colors.navy}, postMeta: {fontSize: 11, color: colors.muted, marginTop: 3}, postTypeLabel: {fontSize: 11, color: colors.primary, fontWeight: '800', marginTop: 3}, moreButton: {marginLeft: 6, paddingHorizontal: 2, paddingVertical: 4, width: 30, alignItems: 'center', justifyContent: 'center'}, more: {color: colors.muted, fontWeight: '800', letterSpacing: 1}, postText: {fontSize: 14, color: colors.text, lineHeight: 20}, postLink: {color: colors.primary, textDecorationLine: 'underline'}, readMore: {color: colors.primary, fontWeight: '800', fontSize: 12, marginTop: 6}, actionRow: {flexDirection: 'row', justifyContent: 'space-between', marginTop: 14, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#F0F1F4'}, action: {fontSize: 12, color: colors.muted, fontWeight: '700'}, commentBox: {marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: colors.border}, commentInput: {backgroundColor: colors.background, borderRadius: 10, paddingHorizontal: 12, minHeight: 42, color: colors.text}, commentButton: {alignSelf: 'flex-end', backgroundColor: colors.primary, borderRadius: 9, paddingHorizontal: 16, paddingVertical: 9, marginTop: 7}, commentButtonText: {color: colors.surface, fontWeight: '800'}, commentText: {fontSize: 12, color: colors.text, lineHeight: 17, marginTop: 9}, commentAuthor: {fontWeight: '800', color: colors.navy}, profileDataCard: {backgroundColor: colors.surface, borderRadius: 16, borderWidth: 1, borderColor: colors.border, padding: 14, marginTop: 14}, profileDataRow: {flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: colors.border}, profileDataLabel: {fontSize: 12, color: colors.muted, fontWeight: '700'}, profileDataValue: {fontSize: 12, color: colors.text, maxWidth: '58%', textAlign: 'right'}, profileDataValueWide: {fontSize: 13, color: colors.text, lineHeight: 19}, profileTabsCard: {backgroundColor: colors.surface, borderRadius: 16, borderWidth: 1, borderColor: colors.border, padding: 12, marginTop: 14}, profileTabRow: {gap: 8, paddingVertical: 4}, profileTabButton: {paddingHorizontal: 12, paddingVertical: 9, borderRadius: 10, backgroundColor: '#EEF0F6'}, profileTabButtonActive: {backgroundColor: colors.primary}, profileTabButtonText: {fontSize: 11, color: colors.text, fontWeight: '700'}, profileTabButtonTextActive: {color: colors.surface}, profileTabLoader: {marginVertical: 22}, profileTabData: {marginTop: 10}, profileFieldBlock: {paddingVertical: 9, borderBottomWidth: 1, borderBottomColor: colors.border}, profileFieldInput: {backgroundColor: colors.background, borderRadius: 9, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 10, minHeight: 42, marginTop: 5, color: colors.text}, editProfileImage: {alignItems: 'center', marginVertical: 10}, mediaPlaceholder: {height: 130, backgroundColor: '#DDE5F8', borderRadius: 12, justifyContent: 'center', alignItems: 'center', marginTop: 12}, remoteImage: {width: '100%', height: 220, borderRadius: 12, marginTop: 12, backgroundColor: '#EEF0F6'}, mediaViewer: {flex: 1, backgroundColor: 'rgba(0,0,0,0.96)'}, mediaViewerScroll: {flexGrow: 1, justifyContent: 'center', alignItems: 'center'}, mediaViewerImage: {width: 360, height: 520}, mediaViewerClose: {position: 'absolute', zIndex: 2, top: 18, right: 18, width: 44, height: 44, borderRadius: 22, backgroundColor: 'rgba(255,255,255,0.18)', alignItems: 'center', justifyContent: 'center'}, mediaViewerCloseText: {fontSize: 32, lineHeight: 36, color: colors.surface, fontWeight: '300'}, zoomControls: {position: 'absolute', bottom: 24, alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: 'rgba(255,255,255,0.14)', borderRadius: 24, padding: 6}, zoomButton: {width: 38, height: 38, borderRadius: 19, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center'}, zoomButtonText: {fontSize: 24, lineHeight: 27, color: colors.navy}, zoomLabel: {minWidth: 48, textAlign: 'center', color: colors.surface, fontWeight: '800'}, zoomReset: {paddingHorizontal: 10, paddingVertical: 9}, zoomResetText: {color: colors.surface, fontWeight: '800'}, remoteVideo: {width: '100%', height: 220, borderRadius: 12, marginTop: 12, backgroundColor: '#101828'}, audioPlayer: {width: '100%', height: 64, marginTop: 12, backgroundColor: '#EEF0F6'}, videoLarge: {height: 190, backgroundColor: '#CBD5F4', borderRadius: 16, justifyContent: 'center', alignItems: 'center', marginVertical: 14}, playCircle: {fontSize: 34, color: colors.primary}, mediaText: {fontSize: 12, color: colors.navy, fontWeight: '800', marginTop: 6}, blogPreview: {backgroundColor: '#FFF6E9', padding: 12, borderRadius: 12, marginTop: 12}, blogTitle: {fontSize: 14, color: colors.navy, fontWeight: '800'}, blogText: {fontSize: 12, color: colors.muted, marginTop: 4},
   searchInput: {backgroundColor: colors.surface, borderRadius: 12, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 14, height: 46, color: colors.text, marginBottom: 18}, input: {backgroundColor: colors.surface, borderRadius: 12, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 13, minHeight: 46, color: colors.text, marginBottom: 14}, multiline: {minHeight: 120, paddingTop: 12}, fieldLabel: {fontSize: 12, fontWeight: '800', color: colors.navy, marginBottom: 7, marginTop: 8}, chipRow: {flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10}, chip: {backgroundColor: '#EEF0F6', borderRadius: 99, paddingHorizontal: 11, paddingVertical: 8, fontSize: 11, color: colors.text, fontWeight: '700'}, filterCard: {backgroundColor: colors.surface, borderRadius: 14, borderWidth: 1, borderColor: colors.border, padding: 13, gap: 13}, filterText: {fontSize: 13, color: colors.text}, buttonRow: {flexDirection: 'row', gap: 10, marginTop: 8}, primaryButtonSmall: {flex: 1, backgroundColor: colors.action, paddingVertical: 14, borderRadius: 12, alignItems: 'center'}, secondaryButton: {borderWidth: 1, borderColor: colors.primary, paddingVertical: 13, borderRadius: 12, alignItems: 'center', paddingHorizontal: 20}, secondaryButtonText: {color: colors.primary, fontWeight: '800'}, infoBox: {backgroundColor: '#E8F2FF', padding: 12, borderRadius: 12, marginBottom: 8}, infoText: {fontSize: 12, color: colors.navy, lineHeight: 18},
   groupTitle: {fontSize: 13, fontWeight: '800', color: colors.navy, paddingVertical: 10}, messageRow: {backgroundColor: colors.surface, borderRadius: 14, padding: 12, flexDirection: 'row', alignItems: 'center', marginBottom: 8, borderWidth: 1, borderColor: colors.border}, onlineDot: {position: 'absolute', width: 10, height: 10, borderRadius: 5, backgroundColor: colors.success, bottom: 0, right: 1, borderWidth: 2, borderColor: colors.surface}, mutedText: {fontSize: 12, color: colors.muted, lineHeight: 18}, composer: {paddingVertical: 10, backgroundColor: colors.surface, flexDirection: 'row', alignItems: 'center'}, composerInput: {flex: 1, backgroundColor: colors.background, borderRadius: 22, paddingHorizontal: 15, height: 44, color: colors.text}, sendButton: {width: 42, height: 42, borderRadius: 21, backgroundColor: colors.primary, justifyContent: 'center', alignItems: 'center', marginLeft: 8}, sendText: {color: colors.surface, fontSize: 18},
-  notificationRow: {backgroundColor: colors.surface, borderRadius: 14, padding: 13, flexDirection: 'row', alignItems: 'center', marginBottom: 8, borderWidth: 1, borderColor: colors.border}, notificationIcon: {fontSize: 22, color: colors.primary, marginRight: 12}, unreadDot: {width: 8, height: 8, borderRadius: 4, backgroundColor: colors.action}, emergencyButton: {borderWidth: 1, borderColor: colors.danger, borderRadius: 12, padding: 14, alignItems: 'center', marginTop: 18}, emergencyText: {color: colors.danger, fontWeight: '800'}, emptyState: {padding: 26, alignItems: 'center', justifyContent: 'center', flex: 1}, emptyTitle: {fontSize: 18, fontWeight: '800', color: colors.navy, marginBottom: 6},
-  profileHero: {backgroundColor: colors.surface, borderRadius: 18, alignItems: 'center', padding: 20, borderWidth: 1, borderColor: colors.border}, profileAvatar: {width: 88, height: 88, borderRadius: 44, borderWidth: 4, backgroundColor: '#EEF0FF', justifyContent: 'center', alignItems: 'center', marginBottom: 10}, profileAvatarImage: {width: '100%', height: '100%', borderRadius: 44}, profileAvatarText: {fontSize: 32, color: colors.primary, fontWeight: '800'}, profileGrid: {flexDirection: 'row', flexWrap: 'wrap', gap: 9}, profileItem: {width: '48%', backgroundColor: colors.surface, borderRadius: 14, padding: 13, borderWidth: 1, borderColor: colors.border}, profileItemIcon: {fontSize: 20, color: colors.primary}, profileItemText: {fontSize: 13, color: colors.navy, fontWeight: '800', marginTop: 5, marginBottom: 3}, upgradeCard: {backgroundColor: '#E9ECFF', padding: 16, borderRadius: 16, marginTop: 16, marginBottom: 14}, upgradeTitle: {fontSize: 16, color: colors.primaryDark, fontWeight: '800', marginBottom: 4}, mediaGrid: {flexDirection: 'row', flexWrap: 'wrap', gap: 10}, mediaTile: {width: '48%', backgroundColor: colors.surface, borderRadius: 14, padding: 18, borderWidth: 1, borderColor: colors.border, minHeight: 130}, mediaTileIcon: {fontSize: 30, color: colors.primary, marginBottom: 14}, emergencyPanel: {backgroundColor: colors.surface, borderRadius: 16, padding: 15, borderWidth: 1, borderColor: colors.border}, emergencyPanelTitle: {fontSize: 18, fontWeight: '800', color: colors.navy, marginBottom: 5}, emergencyOption: {paddingVertical: 15, borderBottomWidth: 1, borderBottomColor: colors.border, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center'},
+  notificationRow: {backgroundColor: colors.surface, borderRadius: 14, padding: 13, flexDirection: 'row', alignItems: 'center', marginBottom: 8, borderWidth: 1, borderColor: colors.border}, notificationIcon: {fontSize: 22, color: colors.primary, marginRight: 12}, unreadDot: {width: 8, height: 8, borderRadius: 4, backgroundColor: colors.action}, emptyState: {padding: 26, alignItems: 'center', justifyContent: 'center', flex: 1}, emptyTitle: {fontSize: 18, fontWeight: '800', color: colors.navy, marginBottom: 6},
+  profileHero: {backgroundColor: colors.surface, borderRadius: 18, alignItems: 'center', padding: 20, borderWidth: 1, borderColor: colors.border}, profileAvatar: {width: 88, height: 88, borderRadius: 44, borderWidth: 4, backgroundColor: '#EEF0FF', justifyContent: 'center', alignItems: 'center', marginBottom: 10}, profileAvatarImage: {width: '100%', height: '100%', borderRadius: 44}, profileAvatarText: {fontSize: 32, color: colors.primary, fontWeight: '800'}, profileGrid: {flexDirection: 'row', flexWrap: 'wrap', gap: 9}, profileItem: {width: '48%', backgroundColor: colors.surface, borderRadius: 14, padding: 13, borderWidth: 1, borderColor: colors.border}, profileItemIcon: {fontSize: 20, color: colors.primary}, profileItemText: {fontSize: 13, color: colors.navy, fontWeight: '800', marginTop: 5, marginBottom: 3}, upgradeCard: {backgroundColor: '#E9ECFF', padding: 16, borderRadius: 16, marginTop: 16, marginBottom: 14}, upgradeTitle: {fontSize: 16, color: colors.primaryDark, fontWeight: '800', marginBottom: 4}, mediaGrid: {flexDirection: 'row', flexWrap: 'wrap', gap: 10}, mediaTile: {width: '48%', backgroundColor: colors.surface, borderRadius: 14, padding: 18, borderWidth: 1, borderColor: colors.border, minHeight: 130}, mediaTileIcon: {fontSize: 30, color: colors.primary, marginBottom: 14},
   loadMoreButton: {alignSelf: 'center', backgroundColor: colors.primary, borderRadius: 12, paddingHorizontal: 24, paddingVertical: 12, marginVertical: 10}, loadMoreText: {color: colors.surface, fontWeight: '800'}, spreadAction: {flexDirection: 'row', alignItems: 'center', gap: 3}, actionCount: {fontSize: 12, color: colors.primary, fontWeight: '800', paddingHorizontal: 3}, actionUsersBackdrop: {flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end'}, actionUsersPanel: {maxHeight: '72%', backgroundColor: colors.surface, borderTopLeftRadius: 22, borderTopRightRadius: 22, padding: 18}, actionUsersHeader: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'}, actionUsersClose: {width: 38, height: 38, borderRadius: 19, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center'}, actionUsersCloseText: {fontSize: 28, lineHeight: 31, color: colors.surface, fontWeight: '300'}, actionUserRow: {flexDirection: 'row', alignItems: 'center', paddingVertical: 11, borderBottomWidth: 1, borderBottomColor: colors.border},
   bottomNav: {height: 70, borderTopWidth: 1, borderTopColor: colors.border, backgroundColor: colors.surface, flexDirection: 'row', justifyContent: 'space-around', alignItems: 'center'}, bottomItem: {alignItems: 'center', minWidth: 45}, bottomIcon: {fontSize: 20, color: colors.muted, marginBottom: 3}, bottomLabel: {fontSize: 10, color: colors.muted, fontWeight: '700'}, bottomActive: {color: colors.primary, fontWeight: '900'},
   drawerOverlay: {position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, flexDirection: 'row', zIndex: 20}, drawerScrim: {flex: 1, backgroundColor: 'rgba(0,0,0,0.35)'}, drawer: {width: '82%', backgroundColor: colors.surface, paddingTop: 24, paddingHorizontal: 16, elevation: 8}, drawerHeader: {flexDirection: 'row', alignItems: 'center', paddingBottom: 18, borderBottomWidth: 1, borderBottomColor: colors.border, marginBottom: 8}, profileAvatarSmall: {width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', marginRight: 10}, drawerTitle: {fontSize: 18, fontWeight: '800', color: colors.navy}, drawerRole: {fontSize: 11, fontWeight: '800', marginTop: 2}, close: {fontSize: 26, color: colors.muted, marginLeft: 'auto'}, drawerItem: {flexDirection: 'row', alignItems: 'center', paddingVertical: 13, paddingHorizontal: 10, borderRadius: 10}, drawerItemActive: {backgroundColor: '#EEF0FF'}, drawerIcon: {width: 28, fontSize: 19, color: colors.primary}, drawerLabel: {fontSize: 14, color: colors.navy, fontWeight: '700'},
