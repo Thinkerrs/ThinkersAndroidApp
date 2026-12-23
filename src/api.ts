@@ -31,7 +31,7 @@ export type RemotePost = {
   tags?: unknown[];
   actions?: Array<{user_id?: string; action?: string}>;
   visibility?: string;
-  original_user?: {original_user?: {post_id?: string; user_id?: string; username?: string; fullName?: string; user_role?: string}};
+  original_user?: {original_user?: {post_id?: string; user_id?: string; username?: string; fullName?: string; user_role?: string; profilePicture?: string; role?: string}};
   metadata?: {media?: {filename?: string; mimetype?: string; originalname?: string}};
   created_at?: string;
 };
@@ -42,7 +42,8 @@ export type Notification = {
   message?: string;
   created_at?: string;
   isRead?: boolean;
-  actorDetail?: {fullName?: string; role?: string};
+  actor_id?: string;
+  actorDetail?: {fullName?: string; role?: string; profilePicture?: string; profileImage?: string; _id?: string; user_id?: string};
 };
 
 export type Message = {
@@ -79,27 +80,25 @@ export async function getActionUsers(token: string, postId: string, action: 'sal
 
 export async function searchUsers(token: string, query: string, role = 'all') {
   const params = new URLSearchParams({queryString: query, selectedRole: role, page: '1', limit: '20'});
-  return authenticatedRequest<{users: Array<{user_id: string; username: string; fullName: string; user_role: string; profilePicture?: string | null}>}>(`/api/user/search?${params.toString()}`, token);
+  return authenticatedRequest<{users: Array<{user_id: string; username: string; fullName: string; user_role: string; role?: string; profilePicture?: string | null}>}>(`/api/user/search?${params.toString()}`, token);
 }
 
 export async function getNotifications(token: string, userId: string) {
   return authenticatedRequest<{data: Notification[]; count: number}>(`/api/notifications?user_id=${encodeURIComponent(userId)}&page=1&limit=20`, token);
 }
 
-export async function getProfile(token: string, userId: string) {
-  return authenticatedRequest<{status: string; profile?: Record<string, unknown>; data?: Record<string, unknown>}>(`/api/profile?user_id=${encodeURIComponent(userId)}&tab=Personal`, token);
-}
-
 export async function getProfileTab(token: string, userId: string, tab: string) {
-  return authenticatedRequest<{status: string; tab: string; isOwner?: boolean; data?: Record<string, unknown>}>('/api/profile', token, {method: 'POST', body: JSON.stringify({user_id: userId, tab})});
+  return authenticatedRequest<{status: string; tab: string; role?: string; isOwner?: boolean; data?: Record<string, unknown>}>('/api/profile', token, {method: 'POST', body: JSON.stringify({user_id: userId, tab})});
 }
 
 export async function updateProfile(token: string, userId: string, tab: string, data: Record<string, unknown>) {
-  return authenticatedRequest<{status: string; data?: Record<string, unknown>; message?: string}>('/api/profile', token, {method: 'PATCH', body: JSON.stringify({user_id: userId, tab, data})});
+  return authenticatedRequest<{status: string; data?: Record<string, unknown>; message?: string}>('/api/profile', token, {method: 'PATCH', body: JSON.stringify({user_id: userId, tab, data}, (key, value) =>
+    ['pitchDeck', 'projection', 'companyLogo', 'entityLogo'].includes(key) && typeof value === 'string' && value.startsWith('/uploads/profile-assets/')
+      ? value.split('?')[0] : value)});
 }
 
 export async function getPostComments(token: string, postId: string) {
-  return authenticatedRequest<{status?: string; compliments?: Array<{_id?: string; reply?: string; user?: {fullName?: string; username?: string}; createdAt?: string}>}>(`/api/post/compliments?post_id=${encodeURIComponent(postId)}&page=1&limit=20`, token);
+  return authenticatedRequest<{status?: string; compliments?: Array<{_id?: string; user_id?: string; role?: string; profilePicture?: string | null; fullName?: string; reply?: string; user?: {fullName?: string; username?: string}; createdAt?: string}>}>(`/api/post/compliments?post_id=${encodeURIComponent(postId)}&page=1&limit=20`, token);
 }
 
 export async function toggleFollow(token: string, userId: string, targetUserId: string) {
@@ -154,11 +153,53 @@ export async function tagPost(token: string, postId: string, taggedUserId: strin
   return authenticatedRequest<{status: string; message?: string}>('/api/post/tag', token, {method: 'POST', body: JSON.stringify({post_id: postId, tagged_user_id: taggedUserId, tagged_by_user_id: taggedByUserId})});
 }
 
-export async function getRelationIds(token: string, userId: string, relation: 'friends' | 'following' | 'followers') {
-  const response = await authenticatedRequest<Record<string, any>>(`/api/follow/${relation}?user_id=${encodeURIComponent(userId)}`, token);
-  if (relation === 'following') return (response.followings || []).map((item: any) => String(item.target_user_id?._id || item.target_user_id));
-  if (relation === 'followers') return (response.followers || []).map((item: any) => String(item.user_id?._id || item.user_id));
-  return (response.friends || []).map((item: any) => String(item?.user_id?._id || item?.user_id || item?._id || item));
+type Relation = 'friends' | 'following' | 'followers';
+type Person = {fullName?: string; profilePicture?: string | null; role?: string; user_role?: string};
+type RelationRecord = Person & {
+  _id?: string;
+  user_id?: string | {_id: string};
+  target_user_id?: string | {_id: string};
+  user_details?: Person;
+};
+
+export async function getConnections(token: string, userId: string, relation: Relation) {
+  const key = relation === 'following' ? 'followings' : relation;
+  const result = await authenticatedRequest<Record<string, (RelationRecord | string)[]>>(
+    `/api/follow/${relation}?user_id=${encodeURIComponent(userId)}`, token,
+  );
+  if (!Array.isArray(result[key])) throw new Error('Missing connections');
+  return result[key].map(item => {
+    const row: RelationRecord = typeof item === 'string' ? {_id: item} : item;
+    const raw = (relation === 'following' ? row.target_user_id : row.user_id) || row._id;
+    const id = typeof raw === 'string' ? raw : raw?._id;
+    const person = row.user_details || row;
+    return {id: id || '', fullName: person.fullName, role: person.user_role || person.role, profilePicture: person.profilePicture};
+  }).filter(person => person.id);
+}
+
+export async function getRelationIds(token: string, userId: string, relation: Relation) {
+  return (await getConnections(token, userId, relation)).map(row => row.id);
+}
+
+export type UserTag = {
+  _id: string;
+  post: RemotePost;
+  tagged_at?: string;
+  tagged_to?: Person & {_id?: string};
+  tagged_by?: Person & {_id?: string};
+  isRead?: boolean;
+};
+
+export function getUserTags(token: string, userId: string) {
+  return authenticatedRequest<{received: UserTag[]; sent: UserTag[]}>(
+    `/api/post/tags/user?user_id=${encodeURIComponent(userId)}`, token,
+  );
+}
+
+export function markTagRead(token: string, userId: string, tagId: string) {
+  return authenticatedRequest<{status: string}>('/api/post/tag/read', token, {
+    method: 'PATCH', body: JSON.stringify({tag_id: tagId, userId}),
+  });
 }
 
 export async function getStats(token: string, userId: string) {
@@ -174,7 +215,7 @@ export async function getMessages(token: string, userId: string, otherUserId: st
 }
 
 export async function getMessageContacts(token: string) {
-  return authenticatedRequest<{contacts: Array<{id: string; username: string; fullName: string; isOnline: boolean; unreadCount: number}>}>('/api/user/message-contacts?page=1&limit=20', token);
+  return authenticatedRequest<{contacts: Array<{id: string; username: string; fullName: string; profilePicture?: string | null; role?: string; user_role?:string; isOnline: boolean; unreadCount: number}>}>('/api/user/message-contacts?page=1&limit=20', token);
 }
 
 export async function sendMessage(token: string, sender: string, receiver: string, text: string) {
@@ -201,11 +242,11 @@ export async function uploadProfileImage(token: string, asset: {uri: string; nam
   });
 }
 
-export async function uploadProfileAsset(token: string, asset: {uri: string; name: string; type: string}, category: string) {
+export async function uploadProfileAsset(token: string, asset: {uri: string; name: string; type: string}, assetType: 'entityLogo' | 'companyLogo' | 'pitchDeck' | 'projection') {
   const body = new FormData();
   body.append('asset', asset as unknown as Blob);
-  body.append('category', category);
-  return authenticatedRequest<{status: string; filename?: string}>('/api/profile/upload-asset', token, {
+  body.append('assetType', assetType);
+  return authenticatedRequest<{status: string; url?: string}>('/api/profile/upload-asset', token, {
     method: 'POST',
     body,
     headers: {},

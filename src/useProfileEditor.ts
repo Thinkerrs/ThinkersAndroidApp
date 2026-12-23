@@ -1,20 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { getProfileTab, updateProfile } from './api';
 
-type Fields = Record<string, unknown>;
+import { Fields, writableFields, validateFields } from './profileSchema';
 type Section = {
   initial: Fields;
   draft: Fields;
 };
 type LoadState = 'loading' | 'error' | Section;
-
-// The owner response includes registration fields. The Overview write schema
-// accepts only these two editable fields.
-function writableFields(tab: string, data: Fields): Fields {
-  if (tab !== 'overview') return data;
-  const { aboutUser, testimonials } = data;
-  return { aboutUser, testimonials };
-}
 
 // An empty object or a collection of blank answers is a delete on the server.
 function hasContent(value: unknown): boolean {
@@ -95,7 +87,10 @@ export function useProfileEditor(token: string, userId: string) {
 
   const dirty = isDirty(current);
   const empty = dirty && !hasContent(writableFields(activeTab, current.draft));
-  const canSave = dirty && !empty && !saving;
+  const validation = dirty
+    ? validateFields(writableFields(activeTab, current.draft))
+    : undefined;
+  const canSave = dirty && !empty && !saving && !validation;
 
   async function save(): Promise<boolean> {
     if (!canSave || pending.current || !isDirty(current)) return false;
@@ -109,6 +104,24 @@ export function useProfileEditor(token: string, userId: string) {
           result?.message ||
             'Your changes were not confirmed. Please try again.',
         );
+      }
+      if (activeTab === 'overview') {
+        const stored = await getProfileTab(token, userId, activeTab);
+        const verified =
+          stored?.status === 'success' &&
+          stored.tab === activeTab &&
+          stored.isOwner === true &&
+          stored.data &&
+          (!stored.data.user_id || stored.data.user_id === userId) &&
+          ['aboutUser', 'testimonials'].every(
+            key =>
+              String(stored.data?.[key] ?? '').trim() ===
+              String(payload[key] ?? '').trim(),
+          );
+        if (!verified)
+          throw new Error(
+            'Could not verify the saved Overview. Your edits are still here. Please retry.',
+          );
       }
       setSections(prev => ({
         ...prev,
@@ -130,6 +143,7 @@ export function useProfileEditor(token: string, userId: string) {
     edit,
     retry,
     empty,
+    validation,
     hasEdits: Object.values(sections).some(isDirty),
     loading: needsLoad,
     failed: current === 'error',

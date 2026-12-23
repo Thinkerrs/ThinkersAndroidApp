@@ -1,6 +1,11 @@
+import { pick } from '@react-native-documents/picker';
+import { checkedFile } from '../src/profileAssets';
+import { validateFields } from '../src/profileSchema';
 import React from 'react';
 import * as Keychain from 'react-native-keychain';
 import {
+  Linking,
+  Image,
   AppState,
   BackHandler,
   Alert,
@@ -24,6 +29,15 @@ jest.mock('react-native/Libraries/Components/Pressable/Pressable', () => ({
 }));
 jest.mock('react-native-image-picker', () => ({
   launchImageLibrary: jest.fn(),
+}));
+jest.mock('@react-native-documents/picker', () => ({
+  pick: jest.fn(),
+  types: {
+    pdf: 'application/pdf',
+    xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  },
+  isErrorWithCode: () => false,
+  errorCodes: { OPERATION_CANCELED: 'OPERATION_CANCELED' },
 }));
 jest.mock('react-native-video', () => 'Video');
 jest.mock('react-native-safe-area-context', () => ({
@@ -105,13 +119,12 @@ beforeEach(() => {
   jest.spyOn(Alert, 'alert').mockImplementation(() => {});
   calls.length = 0;
   jest.mocked(Keychain.getGenericPassword).mockResolvedValue(false);
-  jest
-    .mocked(Keychain.setGenericPassword)
-    .mockResolvedValue({
-      service: 'test',
-      storage: Keychain.STORAGE_TYPE.AES_GCM_NO_AUTH,
-    });
+  jest.mocked(Keychain.setGenericPassword).mockResolvedValue({
+    service: 'test',
+    storage: Keychain.STORAGE_TYPE.AES_GCM_NO_AUTH,
+  });
   jest.mocked(Keychain.resetGenericPassword).mockResolvedValue(true);
+  let storedOverview = { ...overview };
   routes = {
     'GET /api/session': () => response({ status: 'success' }),
     'GET /api/post': () => response({ posts: [] }),
@@ -122,7 +135,9 @@ beforeEach(() => {
     'POST /api/profile': body =>
       section(
         body.tab,
-        body.tab === 'overview' ? overview : { areaOfInterest: 'Science' },
+        body.tab === 'overview'
+          ? storedOverview
+          : { areaOfInterest: 'Science' },
       ),
     'PATCH /api/profile': () => response({ status: 'success' }),
     'GET /api/user/message-contacts': () => response({ contacts }),
@@ -137,7 +152,17 @@ beforeEach(() => {
     calls.push({ method, path, body });
     const handler = routes[method + ' ' + path.split('?')[0]];
     if (!handler) throw Error('Unexpected offline request ' + path);
-    return handler(body, path);
+    const result = await handler(body, path);
+    if (
+      method === 'PATCH' &&
+      path === '/api/profile' &&
+      body.tab === 'overview' &&
+      result.ok &&
+      ((await result.json()) as { status: string }).status === 'success'
+    ) {
+      storedOverview = { ...storedOverview, ...body.data };
+    }
+    return result;
   }) as unknown as typeof fetch;
 });
 afterEach(async () => {
@@ -1294,4 +1319,718 @@ describe('Phase 2A end-to-end screen transitions with mock services', () => {
       '@thinkersocial/drafts/second',
     );
   });
+});
+
+describe('Phase 2B profiles and connections', () => {
+  const alex = {
+    user_id: 'alex',
+    fullName: 'Alex',
+    role: 'Researcher',
+    profilePicture: 'alex.jpg',
+    username: 'private-handle',
+  };
+  const visitorPost = {
+    ...post,
+    _id: 'a',
+    user_id: 'alex',
+    fullName: 'Alex',
+    user_role: 'Researcher',
+  };
+  function configureVisitor(role: Role = 'Researcher') {
+    routes['GET /api/post'] = () => response({ posts: [visitorPost] });
+    routes['GET /api/userdetail'] = (_, path) =>
+      response({
+        user: path.includes('user_id=alex')
+          ? {
+              _id: 'alex',
+              username: 'private-handle',
+              profilePicture: 'alex.jpg',
+              role,
+            }
+          : { _id: 'me', fullName: 'Tester', role: 'Socializer' },
+      });
+    routes['POST /api/profile'] = body =>
+      body.user_id === 'me'
+        ? section(body.tab, overview)
+        : response({
+            isOwner: false,
+            role,
+            status: 'success',
+            tab: body.tab,
+            data:
+              body.tab === 'overview'
+                ? { ...alex, role }
+                : {
+                    user_id: 'alex',
+                    username: 'private-handle',
+                    specialization: 'Cosmology',
+                  },
+          });
+    routes['GET /api/follow/isFollowing'] = () =>
+      response({ isFollowing: false });
+  }
+  test.each(['Socializer', 'Researcher', 'Investor'] as Role[])(
+    'shows the right visitor name, photo, read-only fields and %s tabs',
+    async role => {
+      configureVisitor(role);
+      await start();
+      await press('View profile of Alex');
+      expect(contents()).toContain("Alex's profile");
+      expect(contents()).not.toContain('private-handle');
+      expect(contents()).not.toContain('Edit profile');
+      expect(contents().includes('Investment Overview')).toBe(
+        role === 'Investor',
+      );
+      expect(contents().includes('Product / Process')).toBe(
+        role === 'Researcher',
+      );
+      expect(contents().includes('Researcher Information')).toBe(
+        role !== 'Socializer',
+      );
+      expect(tree.root.findAllByType(TextInput)).toHaveLength(0);
+      expect(photoUris()).toContain(appConfig.mediaUrl + '/uploads/alex.jpg');
+      expect(requests('POST', '/api/profile')).toHaveLength(1);
+      expect(requests('GET', '/api/userdetail')).toHaveLength(2);
+      await press('Professional Information');
+      expect(contents()).toContain('Cosmology');
+      expect(contents()).not.toContain('private-handle');
+      await press('Profile');
+      expect(contents()).toContain('Your profile');
+      expect(contents()).not.toContain("Alex's profile");
+      expect(requests('GET', '/api/userdetail')).toHaveLength(2);
+    },
+  );
+  test('late visitor stats and profile details cannot replace the owner', async () => {
+    configureVisitor();
+    const details = delayed(),
+      stats = delayed();
+    routes['GET /api/user/stats'] = (_, path) =>
+      path.includes('alex')
+        ? stats.promise
+        : response({ counts: { posts: 4 } });
+    await start();
+    routes['GET /api/userdetail'] = () => details.promise;
+    await press('View profile of Alex');
+    await press('Profile');
+    await act(async () => {
+      stats.resolve(response({ counts: { posts: 88 } }));
+      details.resolve(response({ user: alex }));
+    });
+    expect(contents()).toContain('Your profile');
+    expect(contents()).toContain('◌Posts4');
+    expect(contents()).not.toContain('Alex');
+    expect(photoUris()).not.toContain(appConfig.mediaUrl + '/uploads/alex.jpg');
+  });
+  test('failed visitor detail never falls back to the owner', async () => {
+    configureVisitor();
+    await start();
+    routes['GET /api/userdetail'] = () => response({}, 503);
+    await press('View profile of Alex');
+    expect(contents()).not.toContain('Tester');
+    routes['GET /api/userdetail'] = () => response({ user: alex });
+    await press('Retry profile');
+    expect(contents()).toContain("Alex's profile");
+  });
+  test('follow refreshes displayed counts, rejects double taps and does not fake success', async () => {
+    configureVisitor();
+    const pending = delayed();
+    routes['GET /api/user/stats'] = () =>
+      response({ counts: { followers: 3 } });
+    routes['POST /api/follow'] = () => pending.promise;
+    await start();
+    await press('View profile of Alex');
+    const follow = button('Follow').props.onPress;
+    await act(async () => {
+      follow();
+      follow();
+    });
+    expect(requests('POST', '/api/follow')).toHaveLength(1);
+    routes['GET /api/user/stats'] = () =>
+      response({ counts: { followers: 4 } });
+    await act(async () => {
+      pending.resolve(response({ status: 'success' }));
+    });
+    expect(contents()).toContain('◌Followers4');
+    expect(requests('GET', '/api/user/stats')).toHaveLength(2);
+    routes['POST /api/follow'] = () => response({}, 503);
+    await press('Following');
+    expect(button('Following')).toBeDefined();
+    expect(contents()).toContain('◌Followers4');
+  });
+  test('Followings uses the singular route with the correct target and supports returning', async () => {
+    configureVisitor();
+    routes['GET /api/follow/following'] = () =>
+      response({
+        followings: [
+          { target_user_id: 'alex', user_id: 'me', user_details: alex },
+        ],
+      });
+    await start();
+    await press('Profile');
+    await press('◌Followings0');
+    expect(requests('GET', '/api/follow/following?user_id=me')).toHaveLength(1);
+    expect(contents()).not.toContain('private-handle');
+    await press('View profile of Alex');
+    expect(contents()).toContain("Alex's profile");
+    await press('Go back');
+    expect(button('View profile of Alex')).toBeDefined();
+  });
+  test('Tags use the sent and received lists and change read status only after confirmation', async () => {
+    routes['GET /api/post/tags/user'] = () =>
+      response({
+        received: [
+          {
+            _id: 'r1',
+            tagged_by: { ...alex, _id: 'alex' },
+            isRead: false,
+            post: { content: 'Received text' },
+          },
+        ],
+        sent: [
+          {
+            _id: 's1',
+            tagged_to: { ...alex, _id: 'alex' },
+            post: { content: 'Sent text' },
+          },
+        ],
+      });
+    routes['PATCH /api/post/tag/read'] = () => response({}, 503);
+    await start();
+    await press('Profile');
+    await press('◌Tags0');
+    expect(contents()).toContain('Received text');
+    expect(contents()).not.toContain('Sent text');
+    await press('Mark as read');
+    expect(contents()).toContain('Unread');
+    routes['PATCH /api/post/tag/read'] = () => response({ status: 'success' });
+    await press('Mark as read');
+    expect(requests('PATCH', '/api/post/tag/read')[1].body).toEqual({
+      tag_id: 'r1',
+      userId: 'me',
+    });
+    expect(contents()).not.toContain('Unread');
+    await press('Sent');
+    expect(contents()).toContain('Sent text');
+    expect(contents()).not.toContain('Received text');
+    expect(requests('GET', '/api/post?')).toHaveLength(1);
+  });
+  test('visitor cannot mark another member’s tag as read', async () => {
+    configureVisitor();
+    routes['GET /api/post/tags/user'] = () =>
+      response({
+        received: [
+          {
+            _id: 'r',
+            tagged_by: { _id: 'me', fullName: 'Tester' },
+            isRead: false,
+            post: { content: 'Visitor tag' },
+          },
+        ],
+        sent: [],
+      });
+    await start();
+    await press('View profile of Alex');
+    await press('◌Tags0');
+    expect(contents()).toContain('Visitor tag');
+    expect(contents()).not.toContain('Mark as read');
+    expect(contents()).not.toContain('Unread');
+  });
+});
+function photoUris() {
+  return tree.root.findAllByType(Image).map(n => n.props.source?.uri);
+}
+describe('Phase 2B editing and attachments', () => {
+  test.each(['Socializer', 'Researcher', 'Investor'] as Role[])(
+    'saves only writable Overview values and reloads them for %s',
+    async role => {
+      routes['GET /api/userdetail'] = () =>
+        response({ user: { fullName: 'Tester', role } });
+      await start(role);
+      await press('Profile');
+      await press('Edit profile');
+      await typeIn('About me', 'Updated for ' + role);
+      await press('Save section');
+      expect(saves()[0].body.data).toEqual({
+        aboutUser: 'Updated for ' + role,
+        testimonials: '',
+      });
+      expect(
+        requests('POST', '/api/profile').filter(c => c.body.tab === 'overview'),
+      ).toHaveLength(3);
+      await press('Done');
+      expect(contents()).toContain('Updated for ' + role);
+    },
+  );
+
+  test('a read-back mismatch leaves the edit unsaved', async () => {
+    await edit();
+    routes['POST /api/profile'] = () => section('overview', overview);
+    await typeIn('About me', 'Unsaved version');
+    await press('Save section');
+    expect(field('Unsaved version')).toBeTruthy();
+    expect(button('Save section').props.disabled).toBe(false);
+    expect(Alert.alert).toHaveBeenCalledWith(
+      'Save failed',
+      expect.stringContaining('Could not verify'),
+    );
+  });
+
+  test('adds and removes the first social link and a company, preserving the web payload format', async () => {
+    await edit();
+    routes['POST /api/profile'] = () =>
+      section('professionalInfo', {
+        areaOfInterest: 'Physics',
+        previousCompany: [],
+        socialLink: [],
+      });
+    await press('Professional Information');
+    await press('Add social link');
+    await typeIn('Platform', 'LinkedIn');
+    await typeIn('Link', 'bad link');
+    expect(button('Save section').props.disabled).toBe(true);
+    await typeIn('bad link', 'https://linkedin.com/in/example');
+    await press('Add previous company');
+    await typeIn('Previous Company Name', 'Company');
+    await press('Save section');
+    expect(saves()[0].body.data).toMatchObject({
+      socialLink: [
+        { type: 'LinkedIn', value: 'https://linkedin.com/in/example' },
+      ],
+      previousCompany: [{ previousCompanyName: 'Company' }],
+    });
+    await press('Remove previous company 1');
+    await press('Remove social link 1');
+    await press('Save section');
+    expect(saves()[1].body.data).toMatchObject({
+      socialLink: [],
+      previousCompany: [],
+    });
+  });
+
+  test('research domains support creation and removal while prompts remain read-only', async () => {
+    routes['GET /api/userdetail'] = () =>
+      response({ user: { role: 'Researcher', fullName: 'Tester' } });
+    await start('Researcher');
+    await press('Profile');
+    await press('Edit profile');
+    routes['POST /api/profile'] = () =>
+      section('researcherInfo', {
+        specialization: 'Robotics',
+        researchDomains: [],
+      });
+    await press('Researcher Information');
+    await press('Add research domain');
+    await typeIn('Research domain', 'Automation');
+    await press('Save section');
+    expect(saves()[0].body.data).toMatchObject({
+      researchDomains: ['Automation'],
+    });
+    await press('Remove research domain 1');
+    await press('Save section');
+    expect(saves()[1].body.data).toMatchObject({ researchDomains: [] });
+  });
+  test('company logo uses the supported assetType and the stored server URL', async () => {
+    await start('Investor');
+    await press('Profile');
+    await press('Edit profile');
+    routes['POST /api/profile'] = () =>
+      section('investorInfo', { companyInfo: [] });
+    routes['POST /api/profile/upload-asset'] = () =>
+      response(
+        { status: 'success', url: '/uploads/profile-assets/company.png' },
+        201,
+      );
+    jest.mocked(launchImageLibrary).mockResolvedValueOnce({
+      assets: [
+        {
+          uri: 'file:///logo.png',
+          type: 'image/png',
+          fileName: 'logo.png',
+          fileSize: 2600,
+        },
+      ],
+    });
+    const append = jest.spyOn(FormData.prototype, 'append');
+    await press('Investor Information');
+    await press('Add company');
+    await press('Upload company logo');
+    expect(append).toHaveBeenCalledWith('assetType', 'companyLogo');
+    expect(photoUris()).toContain(
+      appConfig.mediaUrl + '/uploads/profile-assets/company.png',
+    );
+    await press('Save section');
+    expect(saves()[0].body.data).toMatchObject({
+      companyInfo: [{ companyLogo: '/uploads/profile-assets/company.png' }],
+    });
+  });
+  test('PDF and XLSX picker selections survive save and reload in the product section', async () => {
+    routes['GET /api/userdetail'] = () =>
+      response({ user: { role: 'Researcher', fullName: 'Tester' } });
+    await start('Researcher');
+    await press('Profile');
+    await press('Edit profile');
+    routes['POST /api/profile'] = () =>
+      section('productProcessInfo', { productInfo: [] });
+    const append = jest.spyOn(FormData.prototype, 'append');
+    routes['POST /api/profile/upload-asset'] = () =>
+      response(
+        {
+          status: 'success',
+          url:
+            '/uploads/profile-assets/' +
+            (requests('POST', '/api/profile/upload-asset').length === 1
+              ? 'pitch.pdf'
+              : 'cost.xlsx'),
+        },
+        201,
+      );
+    await press('Product / Process');
+    await press('Add product or process');
+    for (const [label, name, type] of [
+      ['pitch deck', 'pitch.pdf', 'application/pdf'],
+      [
+        'financial projection',
+        'cost.xlsx',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      ],
+    ]) {
+      jest.mocked(pick).mockResolvedValueOnce([
+        {
+          uri: 'content://example/' + name,
+          name,
+          type,
+          size: 1024,
+          nativeType: type,
+          isVirtual: false,
+          error: null,
+          convertibleToMimeTypes: null,
+          hasRequestedType: true,
+        },
+      ]);
+      await press('Upload ' + label);
+    }
+    expect(append).toHaveBeenCalledWith('assetType', 'pitchDeck');
+    expect(append).toHaveBeenCalledWith('assetType', 'projection');
+    await press('Save section');
+    const data = saves()[0].body.data;
+    expect(data).toMatchObject({
+      productInfo: [
+        {
+          pitchDeck: '/uploads/profile-assets/pitch.pdf',
+          projection: '/uploads/profile-assets/cost.xlsx',
+        },
+      ],
+    });
+    routes['POST /api/profile'] = body =>
+      section(
+        body.tab,
+        body.tab === 'overview' ? overview : JSON.parse(JSON.stringify(data)),
+      );
+    await press('Done');
+    await press('Product / Process');
+    expect(contents()).toContain('Open PDF');
+    expect(contents()).toContain('Open spreadsheet');
+    expect(contents()).not.toContain('content://');
+  });
+  test('invalid dates, years, email, phone and unsupported attachments fail before saving', () => {
+    for (const data of [
+      { filingDate: '2025-02-29' },
+      { graduationYear: '0999' },
+      { professionalEmail: 'bad' },
+      { founderMobile: 'abc' },
+    ])
+      expect(validateFields(data)).toBeTruthy();
+    expect(validateFields({ filingDate: '2024-02-29' })).toBeUndefined();
+    expect(() =>
+      checkedFile(
+        { uri: 'local', name: 'x.pdf', type: 'image/png' },
+        'pitchDeck',
+      ),
+    ).toThrow();
+    expect(() =>
+      checkedFile(
+        { uri: 'local', name: 'x.pdf', size: 20 * 1024 * 1024 + 1 },
+        'pitchDeck',
+      ),
+    ).toThrow();
+    expect(() =>
+      checkedFile({ uri: 'local', name: 'x.xls' }, 'projection'),
+    ).toThrow();
+    expect(() =>
+      checkedFile(
+        { uri: 'local', name: 'x.png', size: 5 * 1024 * 1024 + 1 },
+        'entityLogo',
+      ),
+    ).toThrow();
+  });
+  test('upload failure leaves the previous attachment and draft intact', async () => {
+    routes['GET /api/userdetail'] = () =>
+      response({ user: { role: 'Researcher', fullName: 'Tester' } });
+    await start('Researcher');
+    await press('Profile');
+    await press('Edit profile');
+    routes['POST /api/profile'] = () =>
+      section('entrepreneurStartup', {
+        entity: [
+          {
+            entityName: 'Before',
+            entityLogo: '/uploads/profile-assets/original.png',
+          },
+        ],
+      });
+    routes['POST /api/profile/upload-asset'] = () => response({}, 503);
+    jest.mocked(launchImageLibrary).mockResolvedValueOnce({
+      assets: [{ uri: 'file:///new.png', type: 'image/png' }],
+    });
+    await press('Entrepreneur / Startup');
+    await typeIn('Before', 'After');
+    await press('Replace entity logo');
+    expect(photoUris()).toContain(
+      appConfig.mediaUrl + '/uploads/profile-assets/original.png',
+    );
+    expect(field('After')).toBeTruthy();
+    expect(saves()).toHaveLength(0);
+  });
+});
+
+describe('Phase 2B shared identity and profile links', () => {
+  const person = {
+    user_id: 'alex',
+    role: 'Investor',
+    user_role: 'Investor',
+    profilePicture: 'alex.jpg',
+    fullName: 'Alex',
+    username: 'private-alex',
+  };
+  const contentPost = { ...post, ...person, numSpread: 9 };
+  beforeEach(() => {
+    routes['GET /api/post'] = () => response({ posts: [contentPost] });
+    routes['GET /api/userdetail'] = (_, path) =>
+      response({
+        user: path.includes('alex')
+          ? person
+          : {
+              _id: 'me',
+              fullName: 'Tester',
+              profilePicture: 'start.jpg',
+              role: 'Socializer',
+            },
+      });
+    routes['POST /api/profile'] = body =>
+      body.user_id === 'me'
+        ? section(body.tab, overview)
+        : response({
+            status: 'success',
+            isOwner: false,
+            tab: body.tab,
+            data: person,
+          });
+    routes['GET /api/follow/isFollowing'] = () =>
+      response({ isFollowing: false });
+  });
+  test('new login and uploaded photos appear in the drawer, self profile and feed', async () => {
+    jest.mocked(AsyncStorage.getItem).mockResolvedValueOnce(null);
+    routes['POST /api/login'] = () =>
+      response({
+        status: 'success',
+        user_id: 'me',
+        username: 'Tester',
+        user_role: 'Socializer',
+        token: owner.token,
+      });
+    await start();
+    await typeIn('Enter email or username', 'Tester');
+    await typeIn('Enter password', 'example');
+    const submit = tree.root
+      .findAllByType(Pressable)
+      .find(n => contents(n) === 'Login' && n.props.style);
+    await act(async () => {
+      submit!.props.onPress();
+    });
+    expect(photoUris()).toContain(appConfig.mediaUrl + '/uploads/start.jpg');
+    await press('Open menu');
+    await press('View my profile');
+    await press('Edit profile');
+    routes['POST /api/upload-profile-pic'] = () =>
+      response({
+        status: 'success',
+        profilePicture: '/uploads/profile-images/updated.jpg?mediaToken=sample',
+      });
+    jest.mocked(launchImageLibrary).mockResolvedValueOnce({
+      assets: [{ uri: 'file:///updated.jpg', type: 'image/jpeg' }],
+    });
+    await press('Change profile image');
+    await press('Done');
+    const uri =
+      appConfig.mediaUrl +
+      '/uploads/profile-images/updated.jpg?mediaToken=sample';
+    expect(photoUris()).toContain(uri);
+    await press('⌂Home');
+    expect(photoUris()).toContain(uri);
+    await press('Open menu');
+    expect(photoUris().filter(value => value === uri)).toHaveLength(2);
+    expect(photoUris()).not.toContain(
+      appConfig.mediaUrl + '/uploads/start.jpg',
+    );
+  });
+  test('chat avatar and notification lead to their actor without exposing a username', async () => {
+    routes['GET /api/user/message-contacts'] = () =>
+      response({ contacts: [{ ...person, id: 'alex', isOnline: true }] });
+    routes['GET /api/notifications'] = () =>
+      response({
+        data: [
+          {
+            actor_id: 'alex',
+            actorDetail: {
+              fullName: 'Alex',
+              role: 'Investor',
+              profileImage: 'alex.jpg',
+            },
+            message: 'New notification',
+          },
+        ],
+      });
+    await openChat();
+    for (const screen of ['Messages', 'Notifications']) {
+      if (screen === 'Notifications') await press(screen);
+      expect(photoUris()).toContain(appConfig.mediaUrl + '/uploads/alex.jpg');
+      expect(contents()).not.toContain('private-alex');
+      expect(contents()).toContain('I · Investor');
+      await press('View profile of Alex');
+      expect(contents()).toContain("Alex's profile");
+      await press('Go back');
+      expect(contents()).toContain(screen);
+    }
+  });
+  test('a profile collection author and a Spread participant link to the selected visitor', async () => {
+    routes['GET /api/post/action-users'] = () =>
+      response({ users: [{ ...person, fullName: 'Alex', user_id: 'alex' }] });
+    await start();
+    await press('Profile');
+    await press('◌Blogs0');
+    await press('View profile of Alex');
+    expect(contents()).toContain("Alex's profile");
+    await press('Go back');
+    expect(contents()).toContain('Blogs for this profile');
+    await press('9');
+    const matches = tree.root
+      .findAllByType(Pressable)
+      .filter(node => node.props.accessibilityLabel === 'View profile of Alex');
+    expect(matches).toHaveLength(2);
+    await act(async () => {
+      matches[1].props.onPress();
+    });
+    expect(contents()).toContain("Alex's profile");
+    await press('Go back');
+    expect(contents()).toContain('Blogs for this profile');
+  });
+  test('a Spread author link uses original identity while ownership remains with the sharer', async () => {
+    routes['GET /api/post'] = () =>
+      response({
+        posts: [
+          {
+            ...post,
+            original_user: { original_user: { ...person, post_id: 'parent' } },
+          },
+        ],
+      });
+    await start();
+    await press('Post options');
+    expect(contents()).toContain('Edit Visibility');
+    await press('View profile of Alex');
+    expect(contents()).toContain("Alex's profile");
+  });
+  test('search retains the selected member when opening and returning from a profile', async () => {
+    routes['GET /api/user/search'] = () => response({ users: [person] });
+    jest.useFakeTimers();
+    try {
+      await start();
+      await press('Search');
+      await typeIn('Search people...', 'Alex');
+      await act(async () => {
+        jest.advanceTimersByTime(301);
+      });
+      expect(photoUris()).toContain(appConfig.mediaUrl + '/uploads/alex.jpg');
+      expect(contents()).not.toContain('private-alex');
+      await press('View profile of Alex');
+      expect(contents()).toContain("Alex's profile");
+      await press('Go back');
+      expect(field('Alex')).toBeDefined();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+  test('protected profile media is rendered without exposing the URL and reauthorized when opened', async () => {
+    routes['GET /api/userdetail'] = () =>
+      response({ user: { fullName: 'Tester', role: 'Investor' } });
+    const path = '/uploads/profile-assets/example.png';
+    routes['POST /api/profile'] = body =>
+      section(
+        body.tab,
+        body.tab === 'overview'
+          ? overview
+          : {
+              companyInfo: [
+                {
+                  companyName: 'Original',
+                  companyLogo: path + '?mediaToken=short.lived.url',
+                },
+              ],
+            },
+      );
+    routes['POST /api/media/authorize'] = () =>
+      response({ url: path + '?mediaToken=fresh' });
+    const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+    await start('Investor');
+    await press('Profile');
+    await press('Investor Information');
+    expect(contents()).not.toContain('mediaToken');
+    expect(photoUris()).toContain(
+      appConfig.mediaUrl + path + '?mediaToken=short.lived.url',
+    );
+    await press('Open Company logo');
+    expect(open).toHaveBeenCalledWith(
+      appConfig.mediaUrl + path + '?mediaToken=fresh',
+    );
+    await press('Edit profile');
+    await press('Investor Information');
+    await typeIn('Original', 'Revised');
+    await press('Save section');
+    expect(saves()[0].body.data).toMatchObject({
+      companyInfo: [{ companyLogo: path, companyName: 'Revised' }],
+    });
+  });
+});
+
+test('unfollowing rechecks the active section and removes newly restricted fields', async () => {
+  let following = true;
+  routes['GET /api/post'] = () =>
+    response({ posts: [{ ...post, user_id: 'alex', fullName: 'Alex' }] });
+  routes['GET /api/userdetail'] = () =>
+    response({ user: { fullName: 'Alex', role: 'Researcher' } });
+  routes['GET /api/follow/isFollowing'] = () =>
+    response({ isFollowing: following });
+  routes['POST /api/follow'] = () => {
+    following = false;
+    return response({ status: 'success' });
+  };
+  routes['POST /api/profile'] = body =>
+    response({
+      status: 'success',
+      isOwner: false,
+      tab: body.tab,
+      data:
+        body.tab === 'overview'
+          ? { fullName: 'Alex' }
+          : following
+          ? { areaOfInterest: 'Private subject' }
+          : {},
+    });
+  await start();
+  await press('View profile of Alex');
+  await press('Professional Information');
+  expect(contents()).toContain('Private subject');
+  await press('Following');
+  expect(contents()).not.toContain('Private subject');
+  expect(button('Follow')).toBeDefined();
 });
