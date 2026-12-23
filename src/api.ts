@@ -55,8 +55,8 @@ export type Message = {
   isRead?: boolean;
 };
 
-export async function getPosts(token: string, userId: string, filters: {type?: string; contentType?: string; fromPage?: string; page?: number; ownerId?: string} = {}) {
-  const params = new URLSearchParams({user_id_actions: userId, page: String(filters.page || 1), limit: '10'});
+export async function getPosts(token: string, userId: string, filters: {type?: string; contentType?: string; fromPage?: string; page?: number; limit?: number; ownerId?: string} = {}) {
+  const params = new URLSearchParams({user_id_actions: userId, page: String(filters.page || 1), limit: String(filters.limit || 10)});
   if (filters.ownerId) params.set('user_id', filters.ownerId);
   if (filters.type) params.set('type', filters.type);
   if (filters.contentType) params.set('contentType', filters.contentType);
@@ -97,8 +97,25 @@ export async function updateProfile(token: string, userId: string, tab: string, 
       ? value.split('?')[0] : value)});
 }
 
-export async function getPostComments(token: string, postId: string) {
-  return authenticatedRequest<{status?: string; compliments?: Array<{_id?: string; user_id?: string; role?: string; profilePicture?: string | null; fullName?: string; reply?: string; user?: {fullName?: string; username?: string}; createdAt?: string}>}>(`/api/post/compliments?post_id=${encodeURIComponent(postId)}&page=1&limit=20`, token);
+export type Compliment = {
+  _id: string;
+  user_id?: string;
+  fullName?: string;
+  profilePicture?: string | null;
+  role?: string;
+  user?: {fullName?: string; role?: string; profilePicture?: string | null};
+  reply: string;
+  complimented_at?: string;
+  parent_compliment_id?: string;
+  replies?: Compliment[];
+};
+
+export async function getPostComments(token: string, postId: string, page = 1) {
+  return authenticatedRequest<{
+    status?: string;
+    compliments: Compliment[];
+    pagination?: {page: number; limit: number; total: number; hasNextPage: boolean};
+  }>(`/api/post/compliments?post_id=${encodeURIComponent(postId)}&page=${page}&limit=20`, token);
 }
 
 export async function toggleFollow(token: string, userId: string, targetUserId: string) {
@@ -117,8 +134,8 @@ export async function getSavedPosts(token: string, viewerId: string, ownerId: st
   return authenticatedRequest<{status: string; posts: RemotePost[]}>(`/api/post/saved?user_id=${encodeURIComponent(ownerId)}&user_id_actions=${encodeURIComponent(viewerId)}&page=1&limit=20`, token);
 }
 
-export async function addPostComment(token: string, userId: string, postId: string, reply: string) {
-  return authenticatedRequest<{status: string; message?: string}>('/api/post/compliment', token, {method: 'POST', body: JSON.stringify({user_id: userId, post_id: postId, reply})});
+export async function addPostComment(token: string, userId: string, postId: string, reply: string, parentId?: string) {
+  return authenticatedRequest<{status: string; message?: string}>('/api/post/compliment', token, {method: 'POST', body: JSON.stringify({user_id: userId, post_id: postId, reply, parent_compliment_id: parentId})});
 }
 
 export async function getUserDetail(token: string, userId: string, currentUserId = userId) {
@@ -153,7 +170,15 @@ export async function tagPost(token: string, postId: string, taggedUserId: strin
   return authenticatedRequest<{status: string; message?: string}>('/api/post/tag', token, {method: 'POST', body: JSON.stringify({post_id: postId, tagged_user_id: taggedUserId, tagged_by_user_id: taggedByUserId})});
 }
 
-type Relation = 'friends' | 'following' | 'followers';
+export type Relation = 'friends' | 'following' | 'followers';
+
+export function memberId(value: unknown): string {
+  if (typeof value === 'string') return value.trim();
+  if (!value || typeof value !== 'object') return '';
+  const nested = value as {_id?: unknown; id?: unknown; user_id?: unknown};
+  const id = nested._id || nested.id || nested.user_id;
+  return typeof id === 'string' ? id.trim() : '';
+}
 type Person = {fullName?: string; profilePicture?: string | null; role?: string; user_role?: string};
 type RelationRecord = Person & {
   _id?: string;
@@ -168,13 +193,18 @@ export async function getConnections(token: string, userId: string, relation: Re
     `/api/follow/${relation}?user_id=${encodeURIComponent(userId)}`, token,
   );
   if (!Array.isArray(result[key])) throw new Error('Missing connections');
-  return result[key].map(item => {
+  const seen = new Set<string>();
+  return result[key].flatMap(item => {
+    if (!item) return [];
     const row: RelationRecord = typeof item === 'string' ? {_id: item} : item;
-    const raw = (relation === 'following' ? row.target_user_id : row.user_id) || row._id;
-    const id = typeof raw === 'string' ? raw : raw?._id;
+    // A follow record's _id identifies the relationship, not the member.
+    const raw = relation === 'following' ? row.target_user_id : row.user_id;
+    const id = memberId(raw) || (relation === 'friends' || typeof item === 'string' ? memberId(row._id) : '');
+    if (!id || seen.has(id)) return [];
+    seen.add(id);
     const person = row.user_details || row;
-    return {id: id || '', fullName: person.fullName, role: person.user_role || person.role, profilePicture: person.profilePicture};
-  }).filter(person => person.id);
+    return [{id, fullName: person.fullName, role: person.user_role || person.role, profilePicture: person.profilePicture}];
+  });
 }
 
 export async function getRelationIds(token: string, userId: string, relation: Relation) {

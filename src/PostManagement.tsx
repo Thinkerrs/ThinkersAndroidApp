@@ -18,6 +18,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { deletePost, updatePostVisibility } from './api';
 import { useRouteState } from './navigation';
+import { ActivityProvider } from './postActivity';
 import { colors } from './theme';
 
 type PostId = { postId?: string; _id?: string; post_id?: string };
@@ -36,10 +37,12 @@ export function PostSession({ children }: { children: ReactNode }) {
     [ids],
   );
   return (
-    <DeletedPosts.Provider value={changes}>{children}</DeletedPosts.Provider>
+    <ActivityProvider>
+      <DeletedPosts.Provider value={changes}>{children}</DeletedPosts.Provider>
+    </ActivityProvider>
   );
 }
-function useDeletions() {
+export function useDeletions() {
   const context = useContext(DeletedPosts);
   if (!context) throw new Error('Post list requires a signed-in session.');
   return context;

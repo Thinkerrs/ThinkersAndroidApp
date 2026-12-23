@@ -29,9 +29,7 @@ import { colors, roleCopy, Role } from './src/theme';
 import { FeedTab, Screen } from './src/types';
 import { Session, login } from './src/auth';
 import {
-  getFeed,
   getPosts,
-  getRelationIds,
   getConnections,
   getUserTags,
   markTagRead,
@@ -46,9 +44,7 @@ import {
   getUserDetail,
   getProfileTab,
   uploadProfileImage,
-  getPostComments,
-  addPostComment,
-  toggleSalute,
+  Compliment,
   toggleSave,
   toggleSpread,
   toggleFollow,
@@ -61,11 +57,20 @@ import { ApiError, mediaUrl } from './src/config';
 import {
   OwnerActions,
   PostSession,
+  useDeletions,
   usePostList,
   useVisiblePosts,
 } from './src/PostManagement';
 import { useProfileEditor } from './src/useProfileEditor';
 import { useMessageThreads } from './src/useMessageThreads';
+import { readFeedPage, FeedCursor, postOwnerId } from './src/feed';
+import {
+  activityFor,
+  useActivity,
+  usePostChanges,
+  useConnectionVersion,
+} from './src/postActivity';
+import { useCompliments } from './src/useCompliments';
 import { useAccount } from './src/useAccount';
 import {
   useNavigation,
@@ -776,7 +781,16 @@ function HomeScreen({
   const [posts, setPosts] = usePostList<CardPost>();
   const [page, setPage] = useRouteState('page', 0);
   const [hasMore, setHasMore] = useRouteState('more', false);
-  const [version, setVersion] = useRouteState('version', -1);
+  const [version, setVersion] = useRouteState('version', '');
+  const activity = useActivity();
+  const connectionVersion = useConnectionVersion();
+  const sourceVersion =
+    feedVersion + '/' + (tab === 'Global' ? 0 : connectionVersion);
+  const { ids: deleted } = useDeletions();
+  const [cursor, setCursor] = useRouteState<FeedCursor | undefined>(
+    'cursor',
+    undefined,
+  );
   const [loading, setLoading] = useState(page === 0);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<{
@@ -796,29 +810,19 @@ function HomeScreen({
       setLoading(!append);
       setError(undefined);
       try {
-        const response =
-          tab === 'Global'
-            ? await getFeed(token, userId, requestedPage)
-            : await getRelationIds(
-                token,
-                userId,
-                tab.toLowerCase() as 'friends' | 'following' | 'followers',
-              ).then(async ids => {
-                if (!ids.length)
-                  return { posts: [], pagination: { hasNextPage: false } };
-                const feed = await getFeed(token, userId, requestedPage);
-                return {
-                  ...feed,
-                  posts: (feed.posts || []).filter(post =>
-                    ids.includes(postOwnerId(post)),
-                  ),
-                };
-              });
-        if (id !== generation.current) return;
-        if (!Array.isArray(response.posts)) throw new Error('Missing posts');
+        const started = activity.startRead();
+        const response = await readFeedPage(
+          token,
+          userId,
+          tab,
+          append ? cursor : undefined,
+          deleted,
+          () => id === generation.current,
+        );
+        if (!response || id !== generation.current) return;
         const cards = await Promise.all(
-          (response.posts || []).map(async post => {
-            const card = toPostCard(post);
+          response.posts.map(async post => {
+            const card = toPostCard(post, userId);
             if (card.originalOwnerId && !card.originalProfilePicture) {
               try {
                 const detail = await getUserDetail(
@@ -843,6 +847,8 @@ function HomeScreen({
           }),
         );
         if (id !== generation.current) return;
+        activity.accept(response.fresh, userId, started);
+        setCursor(response.cursor);
         setPosts(current =>
           append
             ? [
@@ -856,12 +862,8 @@ function HomeScreen({
             : cards,
         );
         setPage(requestedPage);
-        setVersion(feedVersion);
-        setHasMore(
-          Boolean(
-            response.pagination?.hasNextPage ?? response.posts.length === 10,
-          ),
-        );
+        setVersion(sourceVersion);
+        setHasMore(response.hasMore);
       } catch (failure) {
         if (id !== generation.current) return;
         const problem = problemFor(failure);
@@ -885,16 +887,21 @@ function HomeScreen({
       setPage,
       setVersion,
       setHasMore,
-      feedVersion,
+      activity,
+      deleted,
+      cursor,
+      setCursor,
+      sourceVersion,
     ],
   );
 
   useEffect(() => {
-    if (page === 0 || version !== feedVersion) loadPage(1, false);
-  }, [loadPage, page, version, feedVersion]);
+    if (page === 0 || version !== sourceVersion) loadPage(1, false);
+  }, [loadPage, page, version, sourceVersion]);
   const switchFilter = (next: FeedTab) => {
     if (tab === next) return;
     cancelLoad();
+    setCursor(undefined);
     setPosts([]);
     setHasMore(false);
     setPage(0);
@@ -941,6 +948,8 @@ function HomeScreen({
           item => (
             <Pressable
               key={item}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: tab === item }}
               onPress={() => switchFilter(item)}
               style={[styles.feedTab, tab === item && styles.feedTabActive]}
             >
@@ -1026,13 +1035,6 @@ function HomeScreen({
   );
 }
 
-function postOwnerId(post: RemotePost): string {
-  const owner = (post as any).user_id || post.user?._id || '';
-  return String(
-    typeof owner === 'object' ? owner._id || owner.id || '' : owner,
-  );
-}
-
 function postTypeLabel(post: RemotePost): string {
   if (post.type) return post.type;
   if (post.contentType === 'picture') return 'Photo';
@@ -1095,7 +1097,7 @@ function openExternalLink(value: string) {
   Linking.openURL(href).catch(() => undefined);
 }
 
-function toPostCard(post: RemotePost): CardPost {
+function toPostCard(post: RemotePost, viewer: string): CardPost {
   const role = (post.role ||
     post.user_role ||
     post.user?.role ||
@@ -1140,14 +1142,10 @@ function toPostCard(post: RemotePost): CardPost {
     originalName: post.original_user?.original_user?.fullName,
     originalRole: (post.original_user?.original_user?.user_role ||
       'Socializer') as Role,
-    salutes: post.numSalute || 0,
-    hates: (post as any).numHate || 0,
-    compliments: post.numCompliments || 0,
+    ...activityFor(post, viewer),
     spreads: post.numSpread || 0,
     saves: post.numSaved || 0,
     tags: (post as any).numTags || 0,
-    saluted: Boolean(post.isSaluted),
-    hated: Boolean((post as any).isHated),
     spread: Boolean((post as any).isSpread),
     saved: Boolean(post.isSaved),
   };
@@ -1169,7 +1167,9 @@ function PostCard({
   onChanged?: () => void;
 }) {
   const [local, updateLocal] = useState(post);
-  const state = onUpdate ? post : local;
+  const activity = useActivity();
+  const updates = usePostChanges(post.postId || '');
+  const state = { ...(onUpdate ? post : local), ...updates };
   const setState: (change: (current: CardPost) => CardPost) => void =
     onUpdate || updateLocal;
   const [imageOpen, setImageOpen] = useState(false);
@@ -1206,45 +1206,21 @@ function PostCard({
   const [managing, setManaging] = useState(false);
   const [tagTarget, setTagTarget] = useState('');
   const [commentOpen, setCommentOpen] = useState(false);
-  const [commentText, setCommentText] = useState('');
-
-  const discussion = useResource(
-    state.postId || '',
-    async () => (await getPostComments(token, state.postId!)).compliments || [],
-    0,
-    commentOpen && !!state.postId,
-  );
-  const comments = discussion.data || [];
   const act = async (kind: 'salute' | 'hate' | 'save' | 'spread') => {
     if (!state.postId) {
       Alert.alert('Unavailable', 'This post cannot be actioned right now.');
       return;
     }
     try {
-      if (kind === 'salute')
-        await toggleSalute(token, userId, state.postId, 'salute');
-      if (kind === 'hate')
-        await toggleSalute(token, userId, state.postId, 'hate');
+      if (kind === 'salute' || kind === 'hate') {
+        await activity.react(token, userId, state.postId, state, kind);
+        return;
+      }
       if (kind === 'save') await toggleSave(token, userId, state.postId);
       const spreadResult =
         kind === 'spread' ? await toggleSpread(token, state.postId) : undefined;
       setState(current =>
-        kind === 'salute'
-          ? {
-              ...current,
-              saluted: !current.saluted,
-              salutes: Math.max(
-                0,
-                current.salutes + (current.saluted ? -1 : 1),
-              ),
-            }
-          : kind === 'hate'
-          ? {
-              ...current,
-              hated: !current.hated,
-              hates: Math.max(0, current.hates + (current.hated ? -1 : 1)),
-            }
-          : kind === 'save'
+        kind === 'save'
           ? {
               ...current,
               saved: !current.saved,
@@ -1268,23 +1244,6 @@ function PostCard({
   };
   const toggleComments = () => {
     if (state.postId) setCommentOpen(open => !open);
-  };
-  const submitComment = async () => {
-    if (!state.postId || !commentText.trim()) return;
-    try {
-      await addPostComment(token, userId, state.postId, commentText.trim());
-      setCommentText('');
-      setState(current => ({
-        ...current,
-        compliments: current.compliments + 1,
-      }));
-      discussion.retry();
-    } catch (error) {
-      Alert.alert(
-        'Comment failed',
-        error instanceof Error ? error.message : 'Please try again.',
-      );
-    }
   };
   const owner = state.ownerId === userId;
   const report = async () => {
@@ -1424,24 +1383,45 @@ function PostCard({
           </View>
         )}
         <View style={styles.actionRow}>
-          <Pressable onPress={() => act('salute')}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{
+              selected: state.saluted,
+              busy: !!state.reacting,
+            }}
+            disabled={state.reacting}
+            style={styles.reactionTarget}
+            onPress={() => act('salute')}
+          >
             <Text
               style={[styles.action, state.saluted && { color: colors.action }]}
             >
               ♡ Salute {state.salutes || 0}
             </Text>
           </Pressable>
-          <Pressable onPress={() => act('hate')}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{
+              selected: state.hated,
+              busy: !!state.reacting,
+            }}
+            disabled={state.reacting}
+            style={styles.reactionTarget}
+            onPress={() => act('hate')}
+          >
             <Text
               style={[styles.action, state.hated && { color: colors.danger }]}
             >
               ☹ Hate {state.hates || 0}
             </Text>
           </Pressable>
-          <Pressable onPress={toggleComments}>
-            <Text style={styles.action}>
-              ◌ Compliment {Math.max(comments.length, state.compliments || 0)}
-            </Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: commentOpen }}
+            onPress={toggleComments}
+            style={styles.reactionTarget}
+          >
+            <Text style={styles.action}>◌ Compliment {state.compliments}</Text>
           </Pressable>
           <View style={[styles.spreadAction]}>
             <Pressable onPress={() => act('spread')}>
@@ -1466,47 +1446,16 @@ function PostCard({
             </Text>
           </Pressable>
         </View>
-        {commentOpen ? (
-          <View style={styles.commentBox}>
-            <TextInput
-              style={styles.commentInput}
-              placeholder="Write a compliment..."
-              value={commentText}
-              onChangeText={setCommentText}
-              placeholderTextColor="#98A2B3"
-            />
-            <Pressable style={styles.commentButton} onPress={submitComment}>
-              <Text style={styles.commentButtonText}>Post</Text>
-            </Pressable>
-            <RequestState state={discussion} subject="compliments" />
-            {comments.slice(0, 3).map((comment, index) => {
-              const name =
-                comment.fullName || comment.user?.fullName || 'Thinkers member';
-              return (
-                <View key={comment._id || index} style={styles.commentBox}>
-                  <Pressable
-                    disabled={!comment.user_id}
-                    accessibilityLabel={'View profile of ' + name}
-                    onPress={() =>
-                      comment.user_id && onOpenProfile?.(comment.user_id)
-                    }
-                    style={styles.actionUserRow}
-                  >
-                    <Avatar
-                      small
-                      memberId={comment.user_id}
-                      role={roleOf(comment.role)}
-                      name={name}
-                      profilePicture={comment.profilePicture}
-                    />
-                    <Text style={styles.commentAuthor}>{name}</Text>
-                  </Pressable>
-                  <Text style={styles.commentText}>{comment.reply}</Text>
-                </View>
-              );
-            })}
-          </View>
-        ) : null}
+        {commentOpen && state.postId && (
+          <Compliments
+            key={state.postId}
+            token={token}
+            userId={userId}
+            postId={state.postId}
+            total={state.compliments}
+            onOpenProfile={onOpenProfile}
+          />
+        )}
       </View>
       <ActionUsersModal
         visible={actionUsersOpen}
@@ -1522,6 +1471,167 @@ function PostCard({
         onClose={() => setImageOpen(false)}
       />
     </>
+  );
+}
+
+function Compliments({
+  token,
+  userId,
+  postId,
+  total,
+  onOpenProfile,
+}: {
+  token: string;
+  userId: string;
+  postId: string;
+  total: number;
+  onOpenProfile?: OpenProfile;
+}) {
+  const discussion = useCompliments(token, userId, postId, total);
+  const {
+    thread,
+    loading,
+    problem,
+    parent,
+    value,
+    edit,
+    sending,
+    replyTo,
+    submit,
+    canSend,
+    sendError,
+  } = discussion;
+  const tooLong = value.trim().length > 1000;
+  const composer = (
+    <View style={styles.complimentComposer}>
+      <TextInput
+        style={styles.commentInput}
+        multiline
+        editable={!sending}
+        accessibilityLabel={parent ? 'Write a reply' : 'Write a compliment'}
+        placeholder={parent ? 'Write a reply...' : 'Write a compliment...'}
+        placeholderTextColor={colors.muted}
+        value={value}
+        onChangeText={edit}
+      />
+      {tooLong && (
+        <Text accessibilityRole="alert" style={styles.complimentError}>
+          Use 1,000 characters or fewer.
+        </Text>
+      )}
+      {!!sendError && (
+        <Text accessibilityRole="alert" style={styles.complimentError}>
+          {sendError}
+        </Text>
+      )}
+      <View style={styles.complimentButtons}>
+        {parent && (
+          <Pressable
+            accessibilityRole="button"
+            style={styles.replyButton}
+            onPress={() => replyTo()}
+            disabled={sending}
+          >
+            <Text style={styles.linkText}>Cancel reply</Text>
+          </Pressable>
+        )}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={parent ? 'Send reply' : 'Post compliment'}
+          style={[styles.commentButton, !canSend && styles.buttonDisabled]}
+          disabled={!canSend}
+          onPress={submit}
+        >
+          <Text style={styles.commentButtonText}>
+            {sending ? 'Sending…' : parent ? 'Send reply' : 'Post'}
+          </Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+
+  function author(row: Compliment) {
+    const name = row.fullName || row.user?.fullName || 'Thinkers member';
+    const role = roleOf(row.role || row.user?.role);
+    return (
+      <View>
+        <Pressable
+          disabled={!row.user_id || !onOpenProfile}
+          accessibilityRole="button"
+          accessibilityLabel={'View profile of ' + name}
+          onPress={() => row.user_id && onOpenProfile?.(row.user_id)}
+          style={styles.actionUserRow}
+        >
+          <Avatar
+            small
+            memberId={row.user_id}
+            role={role}
+            name={name}
+            profilePicture={row.profilePicture || row.user?.profilePicture}
+          />
+          <View style={styles.flex}>
+            <Text style={styles.commentAuthor}>{name}</Text>
+            {!!row.complimented_at && (
+              <Text style={styles.mutedText}>
+                {formatPostDate(row.complimented_at)}
+              </Text>
+            )}
+          </View>
+        </Pressable>
+        <LinkedPostText text={row.reply || ''} />
+      </View>
+    );
+  }
+  return (
+    <View style={styles.commentBox}>
+      <Text style={styles.sectionTitle}>Compliments ({total})</Text>
+      {!!discussion.notice && (
+        <Text accessibilityLiveRegion="polite" style={styles.mutedText}>
+          {discussion.notice}
+        </Text>
+      )}
+      <RequestState state={discussion} subject="compliments" />
+      {!problem && !loading && !thread.rows.length && (
+        <Text style={styles.mutedText}>Be the first to add a compliment.</Text>
+      )}
+      {thread.more && !problem && !loading && (
+        <Pressable
+          accessibilityRole="button"
+          style={styles.replyButton}
+          onPress={discussion.older}
+        >
+          <Text style={styles.linkText}>Load older compliments</Text>
+        </Pressable>
+      )}
+      {thread.rows.map(row => (
+        <View key={row._id} style={styles.commentBox}>
+          {author(row)}
+          {Array.isArray(row.replies) &&
+            row.replies.map(reply => (
+              <View key={reply._id} style={styles.complimentReply}>
+                {author(reply)}
+              </View>
+            ))}
+          {parent === row._id ? (
+            composer
+          ) : (
+            <Pressable
+              accessibilityRole="button"
+              disabled={sending || loading || !!problem}
+              accessibilityLabel={
+                'Reply to ' +
+                (row.fullName || row.user?.fullName || 'compliment')
+              }
+              onPress={() => replyTo(row._id)}
+              style={styles.replyButton}
+            >
+              <Text style={styles.linkText}>Reply</Text>
+            </Pressable>
+          )}
+        </View>
+      ))}
+      {!parent && problem !== 'private' && problem !== 'expired' && composer}
+    </View>
   );
 }
 
@@ -2131,6 +2241,7 @@ function LiveProfileScreen({
     !own,
   );
   const profile = own ? self.detail : visitor;
+  const activity = useActivity();
   const [accessVersion, setAccessVersion] = useState(0);
   const overview = useResource(userId + '/' + accessVersion, () =>
     readSection(token, userId, 'overview', own),
@@ -2176,6 +2287,7 @@ function LiveProfileScreen({
       statistics.retry();
       // Following can grant or revoke the active tab’s private fields.
       setAccessVersion(version => version + 1);
+      activity.connectionsChanged();
     } catch (error) {
       Alert.alert(
         'Follow failed',
@@ -2604,7 +2716,13 @@ function PostListScreen({
   hint: string;
   load: () => Promise<RemotePost[]>;
 }) {
-  const request = useResource(title, load);
+  const activity = useActivity();
+  const request = useResource(title, async () => {
+    const started = activity.startRead();
+    const result = await load();
+    activity.accept(result, userId, started);
+    return result;
+  });
   const posts = useVisiblePosts(request.data || []);
   return (
     <RouteScroll contentContainerStyle={styles.screenPad}>
@@ -2616,7 +2734,7 @@ function PostListScreen({
           posts.map((post, index) => (
             <PostCard
               key={post._id || post.post_id || index}
-              post={toPostCard(post)}
+              post={toPostCard(post, userId)}
               token={token}
               userId={userId}
               onOpenProfile={onOpenProfile}
@@ -3203,6 +3321,12 @@ function RolePill({role, active, onPress}: {role: Role; active: boolean; onPress
 function Field({label, value, onChangeText, placeholder, secureTextEntry, keyboardType}: {label: string; value: string; onChangeText: (value: string) => void; placeholder: string; secureTextEntry?: boolean; keyboardType?: 'default' | 'email-address'}) { return <View><Text style={styles.fieldLabel}>{label}</Text><TextInput style={styles.input} value={value} onChangeText={onChangeText} placeholder={placeholder} placeholderTextColor="#98A2B3" secureTextEntry={secureTextEntry} keyboardType={keyboardType} autoCapitalize="none" /></View>; }
 
 const styles = StyleSheet.create({
+  reactionTarget: {minHeight: 44, justifyContent: 'center'},
+  complimentComposer: {marginTop: 12},
+  complimentButtons: {flexDirection:'row',alignItems:'center',justifyContent:'flex-end',columnGap:14},
+  replyButton: {minHeight:44,justifyContent:'center',alignSelf:'flex-start'},
+  complimentReply: {marginLeft:16,paddingLeft:10,borderLeftWidth:2,borderLeftColor:colors.border,marginTop:8},
+  complimentError: {color:colors.danger,fontSize:14,marginTop:6},
   avatarRing: {borderWidth: 2},
   avatarNoRing: {borderWidth: 0},
   searchResultText: {marginLeft: 48, marginTop: -38},
@@ -3219,7 +3343,7 @@ const styles = StyleSheet.create({
   contentType: {paddingHorizontal: 14, paddingVertical: 10, borderRadius: 10, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border}, contentTypeActive: {backgroundColor: colors.primary, borderColor: colors.primary}, contentTypeText: {color: colors.text, fontWeight: '700', fontSize: 12}, contentTypeTextActive: {color: colors.surface, fontWeight: '700', fontSize: 12},
   screenPad: {padding: 18, paddingBottom: 28}, eyebrow: {fontSize: 11, fontWeight: '800', letterSpacing: 1, color: colors.muted}, screenHeading: {fontSize: 25, fontWeight: '800', color: colors.navy, marginTop: 4}, screenSubheading: {fontSize: 14, color: colors.muted, lineHeight: 20, marginTop: 6, marginBottom: 16}, sectionTitle: {fontSize: 18, fontWeight: '800', color: colors.navy, marginTop: 20, marginBottom: 10}, sectionHint: {fontSize: 12, color: colors.muted, marginBottom: 12}, greetingRow: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16}, roleBadge: {paddingHorizontal: 10, paddingVertical: 7, borderRadius: 99}, roleBadgeText: {fontSize: 12, fontWeight: '800'},
   createPrompt: {backgroundColor: colors.surface, borderRadius: 16, padding: 12, flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderColor: colors.border, marginBottom: 16}, avatar: {width: 38, height: 38, borderRadius: 19, backgroundColor: '#E9ECFF', justifyContent: 'center', alignItems: 'center', marginRight: 10}, avatarImage: {width: '100%', height: '100%', borderRadius: 19}, avatarImageSmall: {width: '100%', height: '100%', borderRadius: 22}, avatarText: {fontSize: 16, color: colors.primary, fontWeight: '800'}, promptText: {flex: 1, color: colors.muted, fontSize: 13}, addText: {fontSize: 25, color: colors.primary}, tabRow: {flexDirection: 'row', gap: 7, marginBottom: 8}, feedTab: {paddingHorizontal: 10, paddingVertical: 8, borderRadius: 10, backgroundColor: '#EEF0F6'}, feedTabActive: {backgroundColor: colors.primary}, feedTabText: {fontSize: 11, color: colors.text, fontWeight: '700'}, feedTabTextActive: {color: colors.surface},
-  card: {backgroundColor: colors.surface, borderRadius: 16, padding: 14, marginBottom: 12, borderWidth: 1, borderColor: colors.border}, postHeaderRow: {flexDirection: 'row', alignItems: 'center', marginBottom: 10}, postHeader: {flexDirection: 'row', alignItems: 'center'}, postHeaderAuthor: {flex: 1, minWidth: 0}, postName: {fontSize: 14, fontWeight: '800', color: colors.navy}, postMeta: {fontSize: 11, color: colors.muted, marginTop: 3}, postTypeLabel: {fontSize: 11, color: colors.primary, fontWeight: '800', marginTop: 3}, moreButton: {marginLeft: 6, paddingHorizontal: 2, paddingVertical: 4, width: 30, alignItems: 'center', justifyContent: 'center'}, more: {color: colors.muted, fontWeight: '800', letterSpacing: 1}, postText: {fontSize: 14, color: colors.text, lineHeight: 20}, postLink: {color: colors.primary, textDecorationLine: 'underline'}, readMore: {color: colors.primary, fontWeight: '800', fontSize: 12, marginTop: 6}, actionRow: {flexDirection: 'row', justifyContent: 'space-between', marginTop: 14, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#F0F1F4'}, action: {fontSize: 12, color: colors.muted, fontWeight: '700'}, commentBox: {marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: colors.border}, commentInput: {backgroundColor: colors.background, borderRadius: 10, paddingHorizontal: 12, minHeight: 42, color: colors.text}, commentButton: {alignSelf: 'flex-end', backgroundColor: colors.primary, borderRadius: 9, paddingHorizontal: 16, paddingVertical: 9, marginTop: 7}, commentButtonText: {color: colors.surface, fontWeight: '800'}, commentText: {fontSize: 12, color: colors.text, lineHeight: 17, marginTop: 9}, commentAuthor: {fontWeight: '800', color: colors.navy}, profileDataCard: {backgroundColor: colors.surface, borderRadius: 16, borderWidth: 1, borderColor: colors.border, padding: 14, marginTop: 14}, profileDataRow: {flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: colors.border}, profileDataLabel: {fontSize: 12, color: colors.muted, fontWeight: '700'}, profileDataValue: {fontSize: 12, color: colors.text, maxWidth: '58%', textAlign: 'right'}, profileDataValueWide: {fontSize: 13, color: colors.text, lineHeight: 19}, profileTabsCard: {backgroundColor: colors.surface, borderRadius: 16, borderWidth: 1, borderColor: colors.border, padding: 12, marginTop: 14}, profileTabRow: {gap: 8, paddingVertical: 4}, profileTabButton: {paddingHorizontal: 12, paddingVertical: 9, borderRadius: 10, backgroundColor: '#EEF0F6'}, profileTabButtonActive: {backgroundColor: colors.primary}, profileTabButtonText: {fontSize: 11, color: colors.text, fontWeight: '700'}, profileTabButtonTextActive: {color: colors.surface}, profileTabLoader: {marginVertical: 22}, profileTabData: {marginTop: 10}, profileFieldBlock: {paddingVertical: 9, borderBottomWidth: 1, borderBottomColor: colors.border}, profileFieldInput: {backgroundColor: colors.background, borderRadius: 9, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 10, minHeight: 42, marginTop: 5, color: colors.text}, editProfileImage: {alignItems: 'center', marginVertical: 10}, mediaPlaceholder: {height: 130, backgroundColor: '#DDE5F8', borderRadius: 12, justifyContent: 'center', alignItems: 'center', marginTop: 12}, remoteImage: {width: '100%', height: 220, borderRadius: 12, marginTop: 12, backgroundColor: '#EEF0F6'}, mediaViewer: {flex: 1, backgroundColor: 'rgba(0,0,0,0.96)'}, mediaViewerScroll: {flexGrow: 1, justifyContent: 'center', alignItems: 'center'}, mediaViewerImage: {width: 360, height: 520}, mediaViewerClose: {position: 'absolute', zIndex: 2, top: 18, right: 18, width: 44, height: 44, borderRadius: 22, backgroundColor: 'rgba(255,255,255,0.18)', alignItems: 'center', justifyContent: 'center'}, mediaViewerCloseText: {fontSize: 32, lineHeight: 36, color: colors.surface, fontWeight: '300'}, zoomControls: {position: 'absolute', bottom: 24, alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: 'rgba(255,255,255,0.14)', borderRadius: 24, padding: 6}, zoomButton: {width: 38, height: 38, borderRadius: 19, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center'}, zoomButtonText: {fontSize: 24, lineHeight: 27, color: colors.navy}, zoomLabel: {minWidth: 48, textAlign: 'center', color: colors.surface, fontWeight: '800'}, zoomReset: {paddingHorizontal: 10, paddingVertical: 9}, zoomResetText: {color: colors.surface, fontWeight: '800'}, remoteVideo: {width: '100%', height: 220, borderRadius: 12, marginTop: 12, backgroundColor: '#101828'}, audioPlayer: {width: '100%', height: 64, marginTop: 12, backgroundColor: '#EEF0F6'}, videoLarge: {height: 190, backgroundColor: '#CBD5F4', borderRadius: 16, justifyContent: 'center', alignItems: 'center', marginVertical: 14}, playCircle: {fontSize: 34, color: colors.primary}, mediaText: {fontSize: 12, color: colors.navy, fontWeight: '800', marginTop: 6}, blogPreview: {backgroundColor: '#FFF6E9', padding: 12, borderRadius: 12, marginTop: 12}, blogTitle: {fontSize: 14, color: colors.navy, fontWeight: '800'}, blogText: {fontSize: 12, color: colors.muted, marginTop: 4},
+  card: {backgroundColor: colors.surface, borderRadius: 16, padding: 14, marginBottom: 12, borderWidth: 1, borderColor: colors.border}, postHeaderRow: {flexDirection: 'row', alignItems: 'center', marginBottom: 10}, postHeader: {flexDirection: 'row', alignItems: 'center'}, postHeaderAuthor: {flex: 1, minWidth: 0}, postName: {fontSize: 14, fontWeight: '800', color: colors.navy}, postMeta: {fontSize: 11, color: colors.muted, marginTop: 3}, postTypeLabel: {fontSize: 11, color: colors.primary, fontWeight: '800', marginTop: 3}, moreButton: {marginLeft: 6, paddingHorizontal: 2, paddingVertical: 4, width: 30, alignItems: 'center', justifyContent: 'center'}, more: {color: colors.muted, fontWeight: '800', letterSpacing: 1}, postText: {fontSize: 14, color: colors.text, lineHeight: 20}, postLink: {color: colors.primary, textDecorationLine: 'underline'}, readMore: {color: colors.primary, fontWeight: '800', fontSize: 12, marginTop: 6}, actionRow: {flexDirection: 'row', alignItems:'center',flexWrap:'wrap',columnGap:10,justifyContent: 'space-between', marginTop: 14, paddingTop: 4, borderTopWidth: 1, borderTopColor: '#F0F1F4'}, action: {fontSize: 12, color: colors.muted, fontWeight: '700'}, commentBox: {marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: colors.border}, commentInput: {backgroundColor: colors.background, borderRadius: 10, paddingHorizontal: 12, minHeight: 42, color: colors.text}, commentButton: {alignSelf: 'flex-end', backgroundColor: colors.primary, borderRadius: 9, paddingHorizontal: 16, paddingVertical: 9, marginTop: 7}, commentButtonText: {color: colors.surface, fontWeight: '800'}, commentText: {fontSize: 12, color: colors.text, lineHeight: 17, marginTop: 9}, commentAuthor: {fontWeight: '800', color: colors.navy}, profileDataCard: {backgroundColor: colors.surface, borderRadius: 16, borderWidth: 1, borderColor: colors.border, padding: 14, marginTop: 14}, profileDataRow: {flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: colors.border}, profileDataLabel: {fontSize: 12, color: colors.muted, fontWeight: '700'}, profileDataValue: {fontSize: 12, color: colors.text, maxWidth: '58%', textAlign: 'right'}, profileDataValueWide: {fontSize: 13, color: colors.text, lineHeight: 19}, profileTabsCard: {backgroundColor: colors.surface, borderRadius: 16, borderWidth: 1, borderColor: colors.border, padding: 12, marginTop: 14}, profileTabRow: {gap: 8, paddingVertical: 4}, profileTabButton: {paddingHorizontal: 12, paddingVertical: 9, borderRadius: 10, backgroundColor: '#EEF0F6'}, profileTabButtonActive: {backgroundColor: colors.primary}, profileTabButtonText: {fontSize: 11, color: colors.text, fontWeight: '700'}, profileTabButtonTextActive: {color: colors.surface}, profileTabLoader: {marginVertical: 22}, profileTabData: {marginTop: 10}, profileFieldBlock: {paddingVertical: 9, borderBottomWidth: 1, borderBottomColor: colors.border}, profileFieldInput: {backgroundColor: colors.background, borderRadius: 9, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 10, minHeight: 42, marginTop: 5, color: colors.text}, editProfileImage: {alignItems: 'center', marginVertical: 10}, mediaPlaceholder: {height: 130, backgroundColor: '#DDE5F8', borderRadius: 12, justifyContent: 'center', alignItems: 'center', marginTop: 12}, remoteImage: {width: '100%', height: 220, borderRadius: 12, marginTop: 12, backgroundColor: '#EEF0F6'}, mediaViewer: {flex: 1, backgroundColor: 'rgba(0,0,0,0.96)'}, mediaViewerScroll: {flexGrow: 1, justifyContent: 'center', alignItems: 'center'}, mediaViewerImage: {width: 360, height: 520}, mediaViewerClose: {position: 'absolute', zIndex: 2, top: 18, right: 18, width: 44, height: 44, borderRadius: 22, backgroundColor: 'rgba(255,255,255,0.18)', alignItems: 'center', justifyContent: 'center'}, mediaViewerCloseText: {fontSize: 32, lineHeight: 36, color: colors.surface, fontWeight: '300'}, zoomControls: {position: 'absolute', bottom: 24, alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: 'rgba(255,255,255,0.14)', borderRadius: 24, padding: 6}, zoomButton: {width: 38, height: 38, borderRadius: 19, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center'}, zoomButtonText: {fontSize: 24, lineHeight: 27, color: colors.navy}, zoomLabel: {minWidth: 48, textAlign: 'center', color: colors.surface, fontWeight: '800'}, zoomReset: {paddingHorizontal: 10, paddingVertical: 9}, zoomResetText: {color: colors.surface, fontWeight: '800'}, remoteVideo: {width: '100%', height: 220, borderRadius: 12, marginTop: 12, backgroundColor: '#101828'}, audioPlayer: {width: '100%', height: 64, marginTop: 12, backgroundColor: '#EEF0F6'}, videoLarge: {height: 190, backgroundColor: '#CBD5F4', borderRadius: 16, justifyContent: 'center', alignItems: 'center', marginVertical: 14}, playCircle: {fontSize: 34, color: colors.primary}, mediaText: {fontSize: 12, color: colors.navy, fontWeight: '800', marginTop: 6}, blogPreview: {backgroundColor: '#FFF6E9', padding: 12, borderRadius: 12, marginTop: 12}, blogTitle: {fontSize: 14, color: colors.navy, fontWeight: '800'}, blogText: {fontSize: 12, color: colors.muted, marginTop: 4},
   searchInput: {backgroundColor: colors.surface, borderRadius: 12, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 14, height: 46, color: colors.text, marginBottom: 18}, input: {backgroundColor: colors.surface, borderRadius: 12, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 13, minHeight: 46, color: colors.text, marginBottom: 14}, multiline: {minHeight: 120, paddingTop: 12}, fieldLabel: {fontSize: 12, fontWeight: '800', color: colors.navy, marginBottom: 7, marginTop: 8}, chipRow: {flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10}, chip: {backgroundColor: '#EEF0F6', borderRadius: 99, paddingHorizontal: 11, paddingVertical: 8, fontSize: 11, color: colors.text, fontWeight: '700'}, filterCard: {backgroundColor: colors.surface, borderRadius: 14, borderWidth: 1, borderColor: colors.border, padding: 13, gap: 13}, filterText: {fontSize: 13, color: colors.text}, buttonRow: {flexDirection: 'row', gap: 10, marginTop: 8}, primaryButtonSmall: {flex: 1, backgroundColor: colors.action, paddingVertical: 14, borderRadius: 12, alignItems: 'center'}, secondaryButton: {borderWidth: 1, borderColor: colors.primary, paddingVertical: 13, borderRadius: 12, alignItems: 'center', paddingHorizontal: 20}, secondaryButtonText: {color: colors.primary, fontWeight: '800'}, infoBox: {backgroundColor: '#E8F2FF', padding: 12, borderRadius: 12, marginBottom: 8}, infoText: {fontSize: 12, color: colors.navy, lineHeight: 18},
   groupTitle: {fontSize: 13, fontWeight: '800', color: colors.navy, paddingVertical: 10}, messageRow: {backgroundColor: colors.surface, borderRadius: 14, padding: 12, flexDirection: 'row', alignItems: 'center', marginBottom: 8, borderWidth: 1, borderColor: colors.border}, onlineDot: {position: 'absolute', width: 10, height: 10, borderRadius: 5, backgroundColor: colors.success, bottom: 0, right: 1, borderWidth: 2, borderColor: colors.surface}, mutedText: {fontSize: 12, color: colors.muted, lineHeight: 18}, composer: {paddingVertical: 10, backgroundColor: colors.surface, flexDirection: 'row', alignItems: 'center'}, composerInput: {flex: 1, backgroundColor: colors.background, borderRadius: 22, paddingHorizontal: 15, height: 44, color: colors.text}, sendButton: {width: 42, height: 42, borderRadius: 21, backgroundColor: colors.primary, justifyContent: 'center', alignItems: 'center', marginLeft: 8}, sendText: {color: colors.surface, fontSize: 18},
   notificationRow: {backgroundColor: colors.surface, borderRadius: 14, padding: 13, flexDirection: 'row', alignItems: 'center', marginBottom: 8, borderWidth: 1, borderColor: colors.border}, notificationIcon: {fontSize: 22, color: colors.primary, marginRight: 12}, unreadDot: {width: 8, height: 8, borderRadius: 4, backgroundColor: colors.action}, emptyState: {padding: 26, alignItems: 'center', justifyContent: 'center', flex: 1}, emptyTitle: {fontSize: 18, fontWeight: '800', color: colors.navy, marginBottom: 6},

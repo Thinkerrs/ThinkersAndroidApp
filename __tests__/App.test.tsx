@@ -1006,15 +1006,13 @@ describe('Phase 2A navigation and request states', () => {
     routes['GET /api/post'] = (_, path) => {
       const first = path.includes('page=1');
       return response({
-        posts: [
-          {
-            ...post,
-            user_id: 'alex',
-            _id: first ? 'a' : 'b',
-            fullName: 'Alex',
-            content: first ? 'Friends first' : 'Friends second',
-          },
-        ],
+        posts: Array.from({ length: first ? 10 : 1 }, (_value, i) => ({
+          ...post,
+          user_id: 'alex',
+          _id: (first ? 'a' : 'b') + i,
+          fullName: 'Alex',
+          content: first ? 'Friends first' : 'Friends second',
+        })),
         pagination: { hasNextPage: first },
       });
     };
@@ -1228,15 +1226,13 @@ describe('Phase 2A end-to-end screen transitions with mock services', () => {
         });
       const n = Number(path.split('page=')[1][0]);
       return response({
-        posts: [
-          {
-            ...post,
-            _id: 'item-' + n,
-            content: 'Friends page ' + n,
-            user_id: 'alex',
-            fullName: 'Alex',
-          },
-        ],
+        posts: Array.from({ length: n < 3 ? 10 : 1 }, (_value, i) => ({
+          ...post,
+          user_id: 'alex',
+          _id: 'item-' + n + '-' + i,
+          fullName: 'Alex',
+          content: 'Friends page ' + n,
+        })),
         pagination: { hasNextPage: n < 3 },
       });
     };
@@ -1262,7 +1258,8 @@ describe('Phase 2A end-to-end screen transitions with mock services', () => {
         n => contents(n).includes('Posted') && contents(n).includes('Alex'),
       );
     await act(async () => {
-      authors[2].props.onPress();
+      expect(authors).toHaveLength(21);
+      authors[20].props.onPress();
     });
     expect(contents()).toContain("Alex's profile");
     await press('◌Photos0');
@@ -2033,4 +2030,465 @@ test('unfollowing rechecks the active section and removes newly restricted field
   await press('Following');
   expect(contents()).not.toContain('Private subject');
   expect(button('Follow')).toBeDefined();
+});
+
+describe('Phase 2C connection feeds', () => {
+  const makePost = (n: number, user_id: unknown = 'alex') => ({
+    ...post,
+    _id: 'entry-' + n,
+    user_id,
+    content: 'Entry #' + n + '!',
+  });
+  function twoFriends() {
+    routes['GET /api/follow/friends'] = () =>
+      response({
+        friends: [{ _id: 'edge', user_id: 'alex' }, { user_id: 'blair' }],
+      });
+  }
+  test('both friends appear in Profile even if only one has any visible posts', async () => {
+    routes['GET /api/follow/friends'] = () =>
+      response({
+        friends: [
+          { user_id: 'alex', fullName: 'Alex', role: 'Researcher' },
+          { user_id: 'blair', fullName: 'Blair', role: 'Socializer' },
+        ],
+      });
+    routes['GET /api/user/stats'] = () => response({ counts: { friends: 2 } });
+    routes['GET /api/post'] = () =>
+      response({ posts: [makePost(1), makePost(2, 'other')] });
+    await start();
+    await press('Friends');
+    expect(contents().match(/Entry #\d+!/g)).toEqual(['Entry #1!']);
+    await press('Profile');
+    await press('◌Friends2');
+    expect(button('View profile of Alex')).toBeDefined();
+    expect(button('View profile of Blair')).toBeDefined();
+  });
+  test('Load more cannot undo a reaction made on a buffered post in another screen', async () => {
+    twoFriends();
+    routes['GET /api/post'] = (_, path) =>
+      response({
+        posts: path.includes('limit=50')
+          ? Array.from({ length: 11 }, (_value, i) => makePost(i))
+          : [makePost(10, 'me')],
+      });
+    routes['POST /api/post/salute'] = () => response({ status: 'success' });
+    await start();
+    await press('Friends');
+    await press('Profile');
+    await press('◌Posts1');
+    await press('♡ Salute 0');
+    await press('Go back');
+    await press('Go back');
+    await press('Load more');
+    expect(contents()).toContain('Entry #10!');
+    expect(button('♡ Salute 1').props.accessibilityState.selected).toBe(true);
+  });
+  test('finds the first eligible posts past page one and saves overflow without replaying the feed', async () => {
+    twoFriends();
+    const items = Array.from({ length: 12 }, (_, n) =>
+      makePost(n + 51, { _id: 'alex' }),
+    );
+    routes['GET /api/post'] = (_, path) => {
+      if (path.includes('limit=10'))
+        return response({ posts: [makePost(0, 'stranger')] });
+      if (path.includes('page=1'))
+        return response({
+          posts: Array.from({ length: 50 }, (_value, i) => makePost(i, 'edge')),
+          pagination: { page: 1, hasNextPage: true },
+        });
+      return response({
+        posts: [...items, items[0]],
+        pagination: { page: 2, hasNextPage: false },
+      });
+    };
+    await start();
+    expect(contents()).toContain('Entry #0!');
+    await press('Friends');
+    expect(contents()).not.toContain('Entry #0!');
+    expect(contents().match(/Entry #/g)).toHaveLength(10);
+    expect(contents()).toContain('Entry #51!');
+    expect(contents()).toContain('Entry #60!');
+    expect(contents()).not.toContain('Entry #61!');
+    await press('Load more');
+    expect(contents().match(/Entry #/g)).toHaveLength(12);
+    expect(contents()).toContain('Entry #62!');
+    expect(contents()).not.toContain('Load more');
+    expect(requests('GET', '/api/post?')).toHaveLength(3);
+  });
+  test('zero matches never substitutes Global content, including when no connections exist', async () => {
+    twoFriends();
+    routes['GET /api/post'] = () =>
+      response({ posts: [makePost(1, 'stranger')] });
+    routes['GET /api/follow/following'] = () => response({ followings: [] });
+    await start();
+    await press('Friends');
+    expect(contents()).toContain('No friends posts');
+    expect(contents()).not.toContain('Entry #');
+    expect(contents()).not.toContain('Load more');
+    await press('Following');
+    expect(contents()).toContain('No following posts');
+    expect(requests('GET', '/api/post?')).toHaveLength(2);
+  });
+  test('distinguishes the followed user and the follower, removing duplicates and unrelated rows', async () => {
+    routes['GET /api/follow/following'] = () =>
+      response({
+        followings: [
+          { target_user_id: { _id: 'alex' } },
+          { target_user_id: 'alex' },
+          { _id: 'edge' },
+        ],
+      });
+    routes['GET /api/follow/followers'] = () =>
+      response({ followers: [{ _id: 'edge', user_id: 'blair' }] });
+    routes['GET /api/post'] = () =>
+      response({
+        posts: [makePost(1), makePost(2, 'blair'), makePost(3, 'edge')],
+      });
+    await start();
+    await press('Following');
+    expect(contents().match(/Entry #\d+!/g)).toEqual(['Entry #1!']);
+    await press('Followers');
+    expect(contents().match(/Entry #\d+!/g)).toEqual(['Entry #2!']);
+    expect(requests('GET', '/api/post?').map(c => c.path)).toEqual([
+      expect.stringContaining('limit=10'),
+      expect.stringContaining('user_id=alex'),
+      expect.stringContaining('user_id=blair'),
+    ]);
+  });
+  test('stopping a long scan when switching tabs keeps newer results intact', async () => {
+    twoFriends();
+    const late = delayed();
+    routes['GET /api/post'] = (_, path) =>
+      path.includes('limit=50')
+        ? late.promise
+        : response({ posts: [makePost(0, 'other')] });
+    await start();
+    await press('Friends');
+    await press('Global');
+    await act(async () =>
+      late.resolve(
+        response({ posts: [makePost(1)], pagination: { hasNextPage: true } }),
+      ),
+    );
+    expect(contents().match(/Entry #\d+!/g)).toEqual(['Entry #0!']);
+    expect(requests('GET', '/api/post?')).toHaveLength(3);
+  });
+  test('retries failed append without losing the first page or its overflow', async () => {
+    twoFriends();
+    let fail = true;
+    routes['GET /api/post'] = (_, path) =>
+      path.includes('page=1')
+        ? response({
+            posts: Array.from({ length: 11 }, (_value, i) => makePost(i)),
+            pagination: { hasNextPage: true },
+          })
+        : fail
+        ? response({}, 503)
+        : response({
+            posts: [makePost(11)],
+            pagination: { hasNextPage: false },
+          });
+    await start();
+    await press('Friends');
+    await press('Load more');
+    expect(contents().match(/Entry #/g)).toHaveLength(10);
+    fail = false;
+    await press('Retry posts');
+    expect(contents().match(/Entry #/g)).toHaveLength(12);
+    expect(contents()).toContain('Entry #10!');
+    expect(requests('GET', '/api/follow/friends')).toHaveLength(1);
+  });
+});
+
+describe('Phase 2C post reactions', () => {
+  const endpoint = 'POST /api/post/salute';
+  function showPosts(actions: unknown[]) {
+    routes['GET /api/post'] = () =>
+      response({
+        posts: [
+          { ...post, actions, numSalute: 100, numHate: 77, isHated: true },
+        ],
+      });
+  }
+  async function refresh() {
+    await act(async () => {
+      tree.root.findByType(RouteScroll).props.refreshControl.props.onRefresh();
+    });
+  }
+  test('the web actions decide counts, switching removes my previous reaction, and tapping again undoes it', async () => {
+    showPosts([
+      { user_id: { _id: 'me' }, action: 'salute' },
+      { user_id: 'b', action: 'salute' },
+      { user_id: 'c', action: 'hate' },
+      { user_id: 'd', action: 'saved' },
+    ]);
+    routes[endpoint] = () => response({ status: 'success' });
+    await start();
+    expect(button('♡ Salute 2').props.accessibilityState.selected).toBe(true);
+    expect(button('☹ Hate 1').props.accessibilityState.selected).toBe(false);
+    await press('☹ Hate 1');
+    expect(button('♡ Salute 1').props.accessibilityState.selected).toBe(false);
+    expect(button('☹ Hate 2').props.accessibilityState.selected).toBe(true);
+    await press('☹ Hate 2');
+    expect(button('☹ Hate 1').props.accessibilityState.selected).toBe(false);
+    await press('♡ Salute 1');
+    expect(button('♡ Salute 2').props.accessibilityState.selected).toBe(true);
+    expect(requests('POST', '/api/post/salute').map(c => c.body)).toEqual(
+      ['hate', 'hate', 'salute'].map(action => ({
+        user_id: 'me',
+        post_id: 'first',
+        action,
+      })),
+    );
+    showPosts([]);
+    await refresh();
+    expect(button('♡ Salute 0').props.accessibilityState.selected).toBe(false);
+    expect(button('☹ Hate 0').props.accessibilityState.selected).toBe(false);
+  });
+  test('a rapid second tap sends only once and an unsuccessful mutation preserves the confirmed counts', async () => {
+    const pending = delayed();
+    showPosts([]);
+    routes[endpoint] = () => pending.promise;
+    await start();
+    await act(async () => {
+      const tap = button('♡ Salute 0').props.onPress;
+      tap();
+      tap();
+    });
+    expect(button('☹ Hate 0').props.disabled).toBe(true);
+    expect(requests('POST', '/api/post/salute')).toHaveLength(1);
+    await act(async () => pending.resolve(response({ status: 'error' })));
+    expect(button('♡ Salute 0').props.accessibilityState.selected).toBe(false);
+    expect(Alert.alert).toHaveBeenCalledWith(
+      'Action failed',
+      expect.any(String),
+    );
+    routes[endpoint] = () => response({}, 503);
+    await press('☹ Hate 0');
+    expect(button('☹ Hate 0').props.accessibilityState.selected).toBe(false);
+    expect(button('♡ Salute 0').props.disabled).toBeFalsy();
+  });
+  test('a late refresh cannot undo a newer confirmed reaction', async () => {
+    showPosts([]);
+    routes[endpoint] = () => response({ status: 'success' });
+    await start();
+    const old = delayed();
+    routes['GET /api/post'] = () => old.promise;
+    await refresh();
+    await press('♡ Salute 0');
+    await act(async () =>
+      old.resolve(response({ posts: [{ ...post, actions: [] }] })),
+    );
+    expect(button('♡ Salute 1').props.accessibilityState.selected).toBe(true);
+  });
+  test('confirmed changes to the same post in Profile are visible on return to Home', async () => {
+    showPosts([]);
+    routes[endpoint] = () => response({ status: 'success' });
+    await start();
+    await press('Profile');
+    await press('◌Posts1');
+    await press('☹ Hate 0');
+    await press('Go back');
+    await press('Go back');
+    expect(button('☹ Hate 1').props.accessibilityState.selected).toBe(true);
+  });
+});
+
+describe('Phase 2C compliments and replies', () => {
+  const get = 'GET /api/post/compliments';
+  const send = 'POST /api/post/compliment';
+  const line = (n: number) => ({
+    _id: 'c' + n,
+    user_id: 'writer' + n,
+    fullName: 'Writer ' + n,
+    role: 'Researcher',
+    reply: 'Message #' + n + '!',
+    complimented_at: '2026-11-18T12:00:00Z',
+  });
+  const emptyThread = () =>
+    response({ compliments: [], pagination: { total: 0, hasNextPage: false } });
+  beforeEach(() => {
+    routes['GET /api/post'] = () =>
+      response({ posts: [{ ...post, numCompliments: 0 }] });
+    routes[get] = emptyThread;
+  });
+  test('loads a 25-item thread in chronological order, keeping replies and author links with their parent', async () => {
+    let sent = false;
+    routes[get] = (_, path) => {
+      const page = path.includes('page=2') ? 2 : 1;
+      const items = Array.from({ length: 25 }, (_value, i) => line(i + 1)).map(
+        item =>
+          item._id === 'c2'
+            ? {
+                ...item,
+                replies: [
+                  {
+                    ...line(80),
+                    parent_compliment_id: 'c2',
+                    reply: 'Already a reply',
+                  },
+                  ...(sent
+                    ? [
+                        {
+                          ...line(81),
+                          parent_compliment_id: 'c2',
+                          reply: 'My response',
+                        },
+                      ]
+                    : []),
+                ],
+              }
+            : item,
+      );
+      return response({
+        compliments: page === 1 ? items.slice(5) : items.slice(0, 5),
+        pagination: { page, total: 25, hasNextPage: page === 1 },
+      });
+    };
+    routes[send] = () => {
+      sent = true;
+      return response({ status: 'success' });
+    };
+    await start();
+    expect(requests('GET', '/api/post/compliments')).toHaveLength(0);
+    await press('◌ Compliment 0');
+    expect(contents()).toContain('Compliments (25)');
+    expect(contents()).not.toContain('Message #5!');
+    expect(contents().match(/Message #/g)).toHaveLength(20);
+    await press('Load older compliments');
+    expect(contents().match(/Message #\d+!/g)).toEqual(
+      Array.from({ length: 25 }, (_value, i) => line(i + 1).reply),
+    );
+    expect(contents()).toContain('Already a reply');
+    expect(button('View profile of Writer 80').props.disabled).toBeFalsy();
+    expect(
+      tree.root
+        .findAllByType(Pressable)
+        .filter(n => n.props.accessibilityLabel?.startsWith('Reply to ')),
+    ).toHaveLength(25);
+    await typeIn('Write a compliment...', 'Keep this draft');
+    await press('Reply to Writer 2');
+    await typeIn('Write a reply...', '  My response  ');
+    await press('Send reply');
+    expect(requests('POST', '/api/post/compliment').map(c => c.body)).toEqual([
+      {
+        post_id: 'first',
+        user_id: 'me',
+        reply: 'My response',
+        parent_compliment_id: 'c2',
+      },
+    ]);
+    expect(contents()).toContain('My response');
+    expect(contents()).toContain('◌ Compliment 25');
+    expect(contents()).not.toContain('Load older compliments');
+    expect(field('Write a compliment...').props.value).toBe('Keep this draft');
+    expect(requests('GET', '/api/post/compliments').map(c => c.path)).toEqual(
+      [1, 2, 1, 2].map(
+        page =>
+          '/api/post/compliments?post_id=first&page=' + page + '&limit=20',
+      ),
+    );
+    await press('View profile of Writer 80');
+    expect(contents()).toContain('Profile information');
+    expect(
+      requests('GET', '/api/userdetail').some(c => c.path.includes('writer80')),
+    ).toBe(true);
+  });
+  test('validates drafts, keeps failed sends editable, and uses the returned author and total after success', async () => {
+    routes[send] = () => response({}, 503);
+    await start();
+    await press('◌ Compliment 0');
+    expect(contents()).toContain('Be the first to add a compliment.');
+    for (const invalidText of ['   ', 'x'.repeat(1001)]) {
+      await typeIn('Write a compliment...', invalidText);
+      expect(button('Post compliment').props.disabled).toBe(true);
+    }
+    await typeIn('Write a compliment...', '  New thought  ');
+    await press('Post compliment');
+    expect(field('Write a compliment...').props.value).toBe('  New thought  ');
+    expect(contents()).toContain('◌ Compliment 0');
+    routes[send] = () => response({ status: 'success' });
+    routes[get] = () =>
+      response({
+        compliments: [line(1), { ...line(2), reply: 'New thought' }],
+        pagination: { total: 2, hasNextPage: false },
+      });
+    await press('Post compliment');
+    expect(requests('POST', '/api/post/compliment').map(c => c.body)).toEqual(
+      Array(2).fill({ user_id: 'me', post_id: 'first', reply: 'New thought' }),
+    );
+    expect(field('Write a compliment...').props.value).toBe('');
+    expect(contents()).toContain('Writer 2');
+    expect(contents()).toContain('New thought');
+    expect(contents()).toContain('◌ Compliment 2');
+  });
+  test('after a confirmed send, Retry reloads the discussion without posting twice', async () => {
+    const pending = delayed();
+    routes[send] = () => pending.promise;
+    await start();
+    await press('◌ Compliment 0');
+    await typeIn('Write a compliment...', 'Message #1!');
+    routes[get] = () => response({}, 503);
+    await act(async () => {
+      const submit = button('Post compliment').props.onPress;
+      submit();
+      submit();
+    });
+    await act(async () => pending.resolve(response({ status: 'success' })));
+    expect(contents()).toContain('Compliment sent.');
+    expect(contents()).toContain('◌ Compliment 1');
+    routes[get] = () =>
+      response({
+        compliments: [line(1)],
+        pagination: { total: 1, hasNextPage: false },
+      });
+    await press('Retry compliments');
+    expect(contents()).toContain('Message #1!');
+    expect(field('Write a compliment...').props.value).toBe('');
+    expect(requests('POST', '/api/post/compliment')).toHaveLength(1);
+  });
+  test('closing and reopening a pending send does not allow a duplicate or restore the sent draft', async () => {
+    const pending = delayed();
+    routes[send] = () => pending.promise;
+    await start();
+    await press('◌ Compliment 0');
+    await typeIn('Write a compliment...', 'Message #1!');
+    await press('Post compliment');
+    await press('◌ Compliment 0');
+    await press('◌ Compliment 0');
+    expect(button('Post compliment').props.disabled).toBe(true);
+    routes[get] = () =>
+      response({
+        compliments: [line(1)],
+        pagination: { total: 1, hasNextPage: false },
+      });
+    await act(async () => pending.resolve(response({ status: 'success' })));
+    expect(contents()).toContain('Message #1!');
+    expect(field('Write a compliment...').props.value).toBe('');
+    expect(requests('POST', '/api/post/compliment')).toHaveLength(1);
+  });
+  test('older page retries preserve the newest rows and deduplicate shifting boundaries', async () => {
+    routes[get] = (_, path) =>
+      path.includes('page=1')
+        ? response({
+            compliments: [line(2)],
+            pagination: { total: 2, hasNextPage: true },
+          })
+        : response({}, 503);
+    await start();
+    await press('◌ Compliment 0');
+    await press('Load older compliments');
+    expect(contents()).toContain('Message #2!');
+    routes[get] = () =>
+      response({
+        compliments: [line(1), line(2)],
+        pagination: { total: 2, hasNextPage: false },
+      });
+    await press('Retry compliments');
+    expect(contents().match(/Message #\d+!/g)).toEqual([
+      'Message #1!',
+      'Message #2!',
+    ]);
+  });
 });
