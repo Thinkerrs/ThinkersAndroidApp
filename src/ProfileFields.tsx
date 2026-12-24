@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 import { colors } from './theme';
 import { mediaUrl } from './config';
+import { useMediaAccess } from './mediaAccess';
 import {
   caption,
   entryFor,
@@ -60,6 +61,23 @@ function openUrl(url: string) {
     Alert.alert('Unable to open', 'No application could open this link.'),
   );
 }
+function ProfileLogo({ token, path }: { token: string; path: string }) {
+  const access = useMediaAccess(token, path);
+  if (!access.uri)
+    return (
+      <Text style={s.note}>
+        {access.busy ? 'Loading image…' : 'Image unavailable · Tap to retry'}
+      </Text>
+    );
+  return (
+    <Image
+      source={{ uri: access.uri }}
+      onError={access.failed}
+      resizeMode="contain"
+      style={s.logo}
+    />
+  );
+}
 function DisplayValue({
   value,
   name,
@@ -73,7 +91,6 @@ function DisplayValue({
   if (isAsset(name)) {
     const relative = text.replace(/^https:\/\/api\.thinkersocial\.com/i, '');
     if (assetUrl(relative)) {
-      const uri = mediaUrl(relative);
       async function open() {
         try {
           openUrl(mediaUrl(await freshAsset(token, relative)));
@@ -91,7 +108,7 @@ function DisplayValue({
           onPress={open}
         >
           {/Logo$/.test(name) ? (
-            <Image source={{ uri }} resizeMode="contain" style={s.logo} />
+            <ProfileLogo key={relative} token={token} path={relative} />
           ) : (
             <Text style={s.action}>
               Open {name === 'projection' ? 'spreadsheet' : 'PDF'} ↗

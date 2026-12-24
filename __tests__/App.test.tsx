@@ -18,6 +18,16 @@ import type { ReactTestInstance, ReactTestRenderer } from 'react-test-renderer';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { launchImageLibrary } from 'react-native-image-picker';
 import App from '../App';
+import {
+  validateAttachment,
+  publicationError,
+  empty,
+  uploadPost,
+  wordCount,
+} from '../src/publishing';
+import { authorizeMedia, expiresAt } from '../src/mediaAccess';
+import { fileKind } from '../src/PostAttachment';
+import { readDrafts } from '../src/drafts';
 import { RouteScroll } from '../src/navigation';
 import { authenticatedRequest, onSessionExpired } from '../src/config';
 import { restoreSession, login } from '../src/auth';
@@ -32,7 +42,13 @@ jest.mock('react-native-image-picker', () => ({
 }));
 jest.mock('@react-native-documents/picker', () => ({
   pick: jest.fn(),
+  releaseLongTermAccess: jest.fn().mockResolvedValue([]),
   types: {
+    images: 'image/*',
+    video: 'video/*',
+    audio: 'audio/*',
+    docx: 'application/docx',
+    pptx: 'application/pptx',
     pdf: 'application/pdf',
     xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   },
@@ -778,7 +794,7 @@ describe('Phase 1B · post management and safety', () => {
     await press('⌂Home');
     expect(contents()).toContain('No live posts');
   });
-  test('Create explains the public audience and limits publishing to text', async () => {
+  test('Create preserves public text posts and blocks video without a file', async () => {
     routes['POST /api/post'] = () => response({ status: 'success' });
     await start();
     await press('+Create');
@@ -3012,5 +3028,675 @@ describe('Phase 2D name-based tags', () => {
     await press('Close tags');
     await press('View tags (2)');
     expect(contents()).not.toContain('Unread');
+  });
+});
+
+const composerTitle = 'Give your content a clear title';
+const composerBody = 'Spread your ideas with the Thinkers community';
+const draftKey = '@thinkersocial/drafts/me';
+const limits = {
+  uploads: { fileBytes: 104857600, videoBytes: 2147483648 },
+  uploadFormats: {
+    jpg: ['image/jpeg'],
+    mp4: ['video/mp4'],
+    mp3: ['audio/mpeg'],
+    pdf: ['application/pdf'],
+    xlsx: ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+  },
+};
+async function compose() {
+  await start();
+  await press('+Create');
+}
+function chooseSample(name: string, type: string, size = 1024) {
+  jest.mocked(pick).mockResolvedValueOnce([
+    {
+      uri: 'content://provider/' + name,
+      name,
+      type,
+      size,
+      nativeType: type,
+      isVirtual: false,
+      error: null,
+      convertibleToMimeTypes: null,
+      hasRequestedType: true,
+    },
+  ]);
+}
+async function alertChoice(label: string) {
+  const buttons = jest.mocked(Alert.alert).mock.calls.at(-1)?.[2];
+  const option = buttons?.find(b => b.text === label);
+  if (!option?.onPress) throw new Error('No option ' + label);
+  await act(async () => {
+    option.onPress?.();
+  });
+}
+
+describe('Phase 3A publishing and account drafts', () => {
+  beforeEach(() => {
+    routes['POST /api/post'] = () => response({ status: 'success' });
+  });
+  test.each([
+    [
+      'Friends/Followers',
+      'Friends/Followers',
+      'Publish to friends and followers',
+    ],
+    ['Only me', 'Lock', 'Publish privately'],
+  ])(
+    'passes the %s audience with the correct post type',
+    async (label, visibility, publish) => {
+      await compose();
+      await press(label);
+      await typeIn(composerTitle, 'Title only');
+      await press(publish);
+      expect(requests('POST', '/api/post').map(c => c.body)).toEqual([
+        {
+          user_id: 'me',
+          title: 'Title only',
+          content: '',
+          type: 'Post',
+          visibility,
+        },
+      ]);
+      expect(contents()).toContain('Published · ' + label);
+    },
+  );
+  test('blog requirements match the word boundaries on the server', async () => {
+    expect(wordCount('  a   b\nc  ')).toBe(3);
+    const blog = { ...empty, title: 'Field notes', type: 'Blog' as const };
+    for (const count of [499, 500, 5000, 5001]) {
+      const content = 'word '.repeat(count);
+      expect(!!publicationError({ ...blog, content })).toBe(
+        count < 500 || count > 5000,
+      );
+    }
+    expect(publicationError({ ...empty, title: 'x'.repeat(151) })).toContain(
+      '150',
+    );
+    expect(
+      publicationError({ ...empty, content: 'x'.repeat(100001) }),
+    ).toContain('100,000');
+    await compose();
+    await press('Blog');
+    await press('Only me');
+    await typeIn(composerTitle, 'Field notes');
+    await typeIn(composerBody, 'word '.repeat(499));
+    expect(button('Publish privately').props.disabled).toBe(true);
+    await typeIn(composerBody, 'word '.repeat(500));
+    await press('Publish privately');
+    expect(requests('POST', '/api/post')[0].body).toMatchObject({
+      title: 'Field notes',
+      type: 'Blog',
+      visibility: 'Lock',
+    });
+  });
+  test('rejected publication keeps the draft, prevents duplicate submissions and supports retry', async () => {
+    const pending = delayed();
+    routes['POST /api/post'] = () => pending.promise;
+    await compose();
+    await typeIn(composerBody, 'Try this once');
+    await act(async () => {
+      const tap = button('Publish publicly').props.onPress;
+      tap();
+      tap();
+    });
+    expect(requests('POST', '/api/post')).toHaveLength(1);
+    await act(async () =>
+      pending.resolve(response({ status: 'error', message: 'Rejected.' }, 400)),
+    );
+    expect(field(composerBody).props.value).toBe('Try this once');
+    expect(contents()).toContain('Rejected.');
+    routes['POST /api/post'] = () => response({ status: 'success' });
+    await press('Retry publish');
+    expect(field(composerBody).props.value).toBe('');
+    expect(requests('POST', '/api/post')).toHaveLength(2);
+  });
+  test('migrates a build 10 draft, updates in place and publishes the saved audience after reopening', async () => {
+    let saved = JSON.stringify([
+      { type: 'Text', title: 'Older', content: 'Original' },
+    ]);
+    jest.mocked(AsyncStorage.setItem).mockImplementation(async (key, value) => {
+      if (key === draftKey) saved = value;
+    });
+    await start();
+    jest
+      .mocked(AsyncStorage.getItem)
+      .mockImplementation(async key => (key === draftKey ? saved : null));
+    await press('+Create');
+    await press('Drafts (1)');
+    await press('Open draft Older');
+    expect(field(composerBody).props.value).toBe('Original');
+    await typeIn(composerBody, 'Revised');
+    await press('Only me');
+    await press('Update draft');
+    expect(JSON.parse(saved)).toHaveLength(1);
+    await press('Go back');
+    await press('+Create');
+    await press('Drafts (1)');
+    await press('Open draft Older');
+    expect(field(composerBody).props.value).toBe('Revised');
+    await press('Publish privately');
+    expect(requests('POST', '/api/post')[0].body).toMatchObject({
+      title: 'Older',
+      content: 'Revised',
+      visibility: 'Lock',
+    });
+    expect(JSON.parse(saved)).toEqual([]);
+    expect(contents()).toContain('Drafts (0)');
+  });
+  test('deleting is confirmed and affects only the selected account and draft', async () => {
+    const records = ['One', 'Two'].map(title => ({ ...empty, title }));
+    await start();
+    jest
+      .mocked(AsyncStorage.getItem)
+      .mockImplementation(async key =>
+        key === draftKey ? JSON.stringify(records) : null,
+      );
+    jest.mocked(AsyncStorage.setItem).mockResolvedValue(undefined);
+    await press('+Create');
+    await press('Drafts (2)');
+    await press('Delete draft One');
+    expect(AsyncStorage.setItem).not.toHaveBeenCalledWith(
+      draftKey,
+      expect.anything(),
+    );
+    await alertChoice('Delete draft');
+    expect(contents()).not.toContain('One');
+    expect(contents()).toContain('Two');
+    const writes = jest
+      .mocked(AsyncStorage.setItem)
+      .mock.calls.filter(c => c[0] === draftKey);
+    expect(JSON.parse(writes[0][1])).toMatchObject([{ title: 'Two' }]);
+    expect(await readDrafts('other-account')).toEqual([]);
+  });
+  test('failed draft loading blocks overwrites and a failed save leaves the editor intact', async () => {
+    await start();
+    jest.mocked(AsyncStorage.getItem).mockResolvedValueOnce('{');
+    await press('+Create');
+    await typeIn(composerBody, 'Unsaved local work');
+    expect(button('Save draft').props.disabled).toBe(true);
+    jest.mocked(AsyncStorage.getItem).mockResolvedValueOnce(null);
+    await press('Retry drafts');
+    jest
+      .mocked(AsyncStorage.setItem)
+      .mockRejectedValueOnce(new Error('storage full'));
+    await press('Save draft');
+    expect(contents()).toContain('Draft could not be saved');
+    expect(field(composerBody).props.value).toBe('Unsaved local work');
+  });
+});
+
+class UploadRequest {
+  static all: UploadRequest[] = [];
+  headers: Record<string, string> = {};
+  path = '';
+  method = '';
+  responseText = '';
+  status = 0;
+  upload = { onprogress: (_value: { loaded: number; total: number }) => {} };
+  abort = jest.fn();
+  onload = () => {};
+  onerror = () => {};
+  body?: FormData;
+  open(method: string, url: string) {
+    this.method = method;
+    this.path = url;
+  }
+  setRequestHeader(key: string, value: string) {
+    this.headers[key] = value;
+  }
+  send(body: FormData) {
+    this.body = body;
+    UploadRequest.all.push(this);
+  }
+  respond(status: number, result: unknown) {
+    this.status = status;
+    this.responseText = JSON.stringify(result);
+    this.onload();
+  }
+}
+describe('Phase 3A attachment uploads', () => {
+  const NativeXHR = globalThis.XMLHttpRequest;
+  const formRuntime = globalThis as typeof globalThis & {
+    FormData: typeof FormData;
+  };
+  const initialForm = formRuntime.FormData;
+  beforeEach(() => {
+    formRuntime.FormData = jest.requireActual(
+      'react-native/Libraries/Network/FormData',
+    ).default;
+    globalThis.XMLHttpRequest =
+      UploadRequest as unknown as typeof XMLHttpRequest;
+    UploadRequest.all = [];
+    routes['GET /api/config/public'] = () => response(limits);
+    jest.mocked(AsyncStorage.setItem).mockResolvedValue(undefined);
+  });
+  afterEach(() => {
+    globalThis.XMLHttpRequest = NativeXHR;
+    formRuntime.FormData = initialForm;
+  });
+  async function attach(kind: string, name: string, mime: string) {
+    chooseSample(name, mime);
+    await compose();
+    await press(kind);
+    await press('Choose ' + kind.toLowerCase());
+    expect(contents()).toContain(name);
+    expect(button('Publish publicly').props.disabled).toBe(true);
+    await typeIn(composerTitle, 'A work in progress');
+    await press('Friends/Followers');
+  }
+  test.each([
+    ['Image', 'image.jpg', 'image/jpeg', 'picture'],
+    ['Video', 'movie.mp4', 'video/mp4', 'video'],
+    ['Audio', 'music.mp3', 'audio/mpeg', 'audio'],
+    ['Document', 'guide.pdf', 'application/pdf', 'document'],
+  ])(
+    'streams %s with its native URI, title, audience, content type and progress',
+    async (kind, name, mime, expected) => {
+      await attach(kind, name, mime);
+      await press('Publish to friends and followers');
+      const [xhr] = UploadRequest.all;
+      expect(xhr.path).toBe(appConfig.apiBaseUrl + '/api/post');
+      expect(xhr.method).toBe('POST');
+      expect(xhr.headers.Authorization).toBe('Bearer ' + owner.token);
+      expect(xhr.headers['Content-Type']).toBeUndefined();
+      const body = xhr.body as unknown as {
+        getParts(): Array<{
+          fieldName: string;
+          string?: string;
+          headers: Record<string, string>;
+        }>;
+      };
+      const parts = Object.fromEntries(
+        body.getParts().map(part => [part.fieldName, part.string ?? part]),
+      );
+      expect(
+        (parts.media as { headers: Record<string, string> }).headers[
+          'content-type'
+        ],
+      ).toBe(mime);
+      expect(parts).toMatchObject({
+        type: 'Post',
+        user_id: 'me',
+        title: 'A work in progress',
+        visibility: 'Friends/Followers',
+        contentType: expected,
+        media: { name, uri: 'content://provider/' + name, type: mime },
+      });
+      await act(async () => xhr.upload.onprogress({ loaded: 1, total: 4 }));
+      expect(contents()).toContain('Uploading 25%');
+      await act(async () => xhr.respond(201, { status: 'success' }));
+      expect(contents()).toContain('Published · Friends/Followers');
+      expect(field(composerTitle).props.value).toBe('');
+    },
+  );
+  test('cancel stops transmission, ignores late responses and needs a deliberate retry', async () => {
+    await attach('Image', 'image.jpg', 'image/jpeg');
+    await press('Publish to friends and followers');
+    const first = UploadRequest.all[0];
+    await press('Cancel upload');
+    expect(first.abort).toHaveBeenCalledTimes(1);
+    expect(contents()).toContain('Upload cancelled');
+    await act(async () => first.respond(200, { status: 'success' }));
+    expect(field(composerTitle).props.value).toBe('A work in progress');
+    expect(UploadRequest.all).toHaveLength(1);
+    await press('Retry upload');
+    expect(UploadRequest.all).toHaveLength(2);
+    await act(async () =>
+      UploadRequest.all[1].respond(413, { message: 'Video too large.' }),
+    );
+    expect(contents()).toContain('Video too large.');
+    expect(contents()).toContain('image.jpg');
+    expect(contents()).not.toContain('Published ·');
+  });
+  test('retrieves saved file and visibility after navigation and removes only the successfully published draft', async () => {
+    await attach('Audio', 'song.mp3', 'audio/mpeg');
+    await press('Save draft');
+    const saved = jest
+      .mocked(AsyncStorage.setItem)
+      .mock.calls.find(c => c[0] === draftKey)![1];
+    expect(saved).not.toContain(owner.token);
+    await press('Go back');
+    jest.mocked(AsyncStorage.getItem).mockResolvedValueOnce(saved);
+    await press('+Create');
+    await press('Drafts (1)');
+    await press('Open draft A work in progress');
+    expect(contents()).toContain('song.mp3');
+    await press('Publish to friends and followers');
+    await act(async () => UploadRequest.all[0].onerror());
+    expect(contents()).toContain('Drafts (1)');
+    await press('Retry upload');
+    await act(async () =>
+      UploadRequest.all[1].respond(200, { status: 'success' }),
+    );
+    expect(contents()).toContain('Drafts (0)');
+    expect(AsyncStorage.setItem).toHaveBeenCalledWith(draftKey, '[]');
+  });
+  test('separate video and file limits reject oversized, unknown or mismatched files', () => {
+    const sample = {
+      name: 'movie.mp4',
+      type: 'video/mp4',
+      size: limits.uploads.videoBytes,
+      uri: 'content://movie',
+    };
+    expect(validateAttachment(sample, 'Video', limits).size).toEqual(
+      2147483648,
+    );
+    expect(() =>
+      validateAttachment({ ...sample, size: sample.size + 1 }, 'Video', limits),
+    ).toThrow('2 GiB');
+    const photo = {
+      ...sample,
+      name: 'photo.jpg',
+      type: 'image/jpeg',
+      size: 104857600,
+    };
+    expect(validateAttachment(photo, 'Image', limits).size).toBe(104857600);
+    expect(() =>
+      validateAttachment({ ...photo, size: 104857601 }, 'Image', limits),
+    ).toThrow('100 MiB');
+    expect(() =>
+      validateAttachment({ ...photo, type: 'video/mp4' }, 'Image', limits),
+    ).toThrow();
+    expect(() =>
+      validateAttachment({ ...photo, size: null }, 'Image', limits),
+    ).toThrow();
+    expect(() =>
+      validateAttachment(
+        { ...photo, uri: 'https://example.com/file.jpg' },
+        'Image',
+        limits,
+      ),
+    ).toThrow();
+    expect(() =>
+      validateAttachment({ ...photo, name: 'unsafe.exe' }, 'Image', limits),
+    ).toThrow();
+    expect(() => validateAttachment(photo, 'Audio', limits)).toThrow();
+  });
+  test('policy load failure blocks the picker until the settings are available', async () => {
+    routes['GET /api/config/public'] = () => response({}, 503);
+    await compose();
+    await press('Video');
+    expect(button('Choose video').props.disabled).toBe(true);
+    routes['GET /api/config/public'] = () => response(limits);
+    await press('Retry upload settings');
+    expect(button('Choose video').props.disabled).toBe(false);
+  });
+  test('a rejected upload expires only the initiating active session', async () => {
+    const expired = jest.fn();
+    const stop = onSessionExpired(owner.token, expired);
+    try {
+      const upload = uploadPost(
+        owner.token,
+        {
+          title: 'Clip',
+          user_id: 'me',
+          type: 'Post',
+          content: '',
+          visibility: 'Lock',
+        },
+        {
+          kind: 'Video',
+          uri: 'content://sample',
+          type: 'video/mp4',
+          name: 'sample.mp4',
+          size: 42,
+        },
+        new AbortController().signal,
+        jest.fn(),
+      );
+      UploadRequest.all[0].respond(401, { message: 'Session expired' });
+      await expect(upload).rejects.toMatchObject({ status: 401 });
+      expect(expired).toHaveBeenCalledTimes(1);
+    } finally {
+      stop();
+    }
+  });
+});
+
+describe('Phase 3A protected attachments and links', () => {
+  const authPath = '/api/media/authorize';
+  const authRoute = 'POST ' + authPath;
+  function mediaPost(
+    filename: string,
+    hint = 'picture',
+    originalname?: string,
+  ) {
+    return {
+      ...post,
+      content: 'Post body',
+      title: 'A title',
+      contentType: hint,
+      metadata: { media: { filename, originalname } },
+    };
+  }
+  function showFile(filename: string, hint?: string, originalname?: string) {
+    routes['GET /api/post'] = () =>
+      response({ posts: [mediaPost(filename, hint, originalname)] });
+  }
+  function mainPicture() {
+    return tree.root
+      .findAllByType(Image)
+      .find(n => n.props.accessibilityLabel === 'Shared Thinkers photo')!;
+  }
+  async function tapLink(label: string) {
+    const link = tree.root.findAll(
+      node =>
+        node.props.accessibilityRole === 'link' &&
+        node.props.accessibilityLabel === label,
+    )[0];
+    expect(link).toBeDefined();
+    await act(async () => {
+      link.props.onPress();
+    });
+  }
+  test('a collapsed link opens its full target and stays tappable in the title, body and compliment', async () => {
+    const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+    const link = 'https://example.org/long/article?document=25';
+    routes['GET /api/post'] = () =>
+      response({
+        posts: [
+          {
+            ...post,
+            title: 'Read www.example.org/notes',
+            content: 'a'.repeat(265) + ' ' + link + '.',
+          },
+        ],
+      });
+    routes['GET /api/post/compliments'] = () =>
+      response({
+        compliments: [
+          {
+            _id: 'entry',
+            user_id: 'alex',
+            reply: 'Go to https://example.org/answer.',
+          },
+        ],
+      });
+    await start();
+    expect(contents()).toContain('Read More');
+    await tapLink(link);
+    await tapLink('www.example.org/notes');
+    await press('Read More');
+    await tapLink(link);
+    await press('◌ Compliment 0');
+    await tapLink('https://example.org/answer');
+    expect(open.mock.calls.map(c => c[0])).toEqual([
+      link,
+      'https://www.example.org/notes',
+      link,
+      'https://example.org/answer',
+    ]);
+  });
+  test('message links are actionable without including adjacent punctuation', async () => {
+    const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+    routes['GET /api/user/messages'] = () =>
+      response({
+        messages: [
+          {
+            sender: 'a',
+            receiver: 'me',
+            text: 'Look (https://example.org/page).',
+          },
+        ],
+      });
+    await openChat();
+    await tapLink('https://example.org/page');
+    expect(open).toHaveBeenCalledWith('https://example.org/page');
+  });
+  test.each([
+    ['brief.pdf', 'Report.pdf'],
+    ['data.xlsx', 'Budget.xlsx'],
+  ])(
+    'a mislabelled %s opens with fresh authorization instead of rendering an image',
+    async (filename, name) => {
+      const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+      showFile(filename + '?mediaToken=old', 'picture', name);
+      routes[authRoute] = () =>
+        response({ url: '/uploads/' + filename + '?mediaToken=new' });
+      await start();
+      expect(contents()).toContain('A title');
+      expect(contents()).toContain('Post body');
+      expect(mainPicture()).toBeUndefined();
+      expect(contents()).not.toContain('mediaToken');
+      await press('Open ' + name);
+      expect(requests('POST', authPath)[0].body).toEqual({
+        path: '/uploads/' + filename,
+      });
+      expect(open).toHaveBeenCalledWith(
+        appConfig.mediaUrl + '/uploads/' + filename + '?mediaToken=new',
+      );
+    },
+  );
+  test('an expired photo refreshes in the open zoom viewer with one shared renewal request', async () => {
+    showFile('photo.jpg?mediaToken=old');
+    routes[authRoute] = () =>
+      response({ url: '/uploads/photo.jpg?mediaToken=next' });
+    await start();
+    await press('Open shared Thinkers photo');
+    await press('＋');
+    const full = tree.root
+      .findAllByType(Image)
+      .find(n => n.props.accessibilityLabel === 'Enlarged photo')!;
+    await act(async () => {
+      full.props.onError();
+      mainPicture().props.onError();
+    });
+    expect(requests('POST', authPath)).toHaveLength(1);
+    expect(
+      photoUris().filter(
+        src =>
+          src === appConfig.mediaUrl + '/uploads/photo.jpg?mediaToken=next',
+      ),
+    ).toHaveLength(2);
+    expect(contents()).toContain('150%');
+    await press('Close image viewer');
+  });
+  test('revoked access removes the failed URL and allows an explicit retry without a loop', async () => {
+    showFile('photo.jpg?mediaToken=old');
+    routes[authRoute] = () => response({}, 404);
+    await start();
+    await act(async () => mainPicture().props.onError());
+    expect(contents()).toContain('no longer available');
+    expect(mainPicture()).toBeUndefined();
+    routes[authRoute] = () =>
+      response({ url: '/uploads/photo.jpg?mediaToken=second' });
+    await press('Retry media');
+    expect(mainPicture().props.source.uri).toContain('?mediaToken=second');
+    await act(async () => mainPicture().props.onError());
+    expect(requests('POST', authPath)).toHaveLength(2);
+    expect(contents()).toContain('Unable to display');
+  });
+  test.each([
+    ['audio', 'sample.mp3'],
+    ['video', 'clip.mp4'],
+  ])(
+    'renews a failed %s source and keeps playback controls',
+    async (kind, filename) => {
+      showFile(filename + '?mediaToken=old', kind);
+      routes[authRoute] = () =>
+        response({ url: '/uploads/' + filename + '?mediaToken=next' });
+      await start();
+      const player = () =>
+        tree.root.findAll(n => !!n.props.controls && !!n.props.onProgress)[0];
+      await act(async () => {
+        player().props.onPlaybackStateChanged({ isPlaying: true });
+        player().props.onProgress({ currentTime: 24 });
+        player().props.onError();
+      });
+      expect(player().props.source.uri).toContain('mediaToken=next');
+      expect(player().props.paused).toBe(false);
+      expect(requests('POST', authPath)).toHaveLength(1);
+    },
+  );
+  test('does not authorize remote or traversing URLs, or open a different path returned for a document', async () => {
+    const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+    await expect(
+      authorizeMedia('me', 'https://elsewhere.example/uploads/item.pdf'),
+    ).rejects.toThrow();
+    await expect(
+      authorizeMedia('me', '/uploads/../item.pdf'),
+    ).rejects.toThrow();
+    expect(requests('POST', authPath)).toHaveLength(0);
+    showFile('item.pdf', 'document', 'Paper.pdf');
+    routes[authRoute] = () =>
+      response({ url: '/uploads/other.pdf?mediaToken=token' });
+    await start();
+    await press('Open Paper.pdf');
+    expect(open).not.toHaveBeenCalled();
+    expect(contents()).toContain('Unable to load this attachment.');
+  });
+  test('open photos renew while zoomed, and denied access also removes the enlarged copy', async () => {
+    jest.useFakeTimers();
+    try {
+      const signed = 'photo.jpg?mediaToken=a.eyJleHAiOjIwMDAwMDAwMDB9.c';
+      const expiry = expiresAt(signed)!;
+      expect(expiry).toBe(2000000000000);
+      jest.setSystemTime(expiry - 120000);
+      showFile(signed);
+      routes[authRoute] = () => response({}, 403);
+      await start();
+      await press('Open shared Thinkers photo');
+      await press('＋');
+      expect(requests('POST', authPath)).toHaveLength(0);
+      await act(async () => {
+        jest.advanceTimersByTime(120001);
+      });
+      expect(requests('POST', authPath)).toHaveLength(1);
+      expect(photoUris().some(uri => uri?.includes('photo.jpg'))).toBe(false);
+      expect(contents()).toContain('no longer available');
+      await press('Close image viewer');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+  test('two requests share only a matching session and canonical path', async () => {
+    const wait = delayed();
+    routes[authRoute] = () => wait.promise;
+    const first = authorizeMedia('user-a', 'photo.jpg?mediaToken=previous');
+    const second = authorizeMedia('user-a', '/uploads/photo.jpg');
+    const different = authorizeMedia('user-b', 'photo.jpg');
+    expect(first).toBe(second);
+    expect(first).not.toBe(different);
+    expect(requests('POST', authPath)).toHaveLength(2);
+    wait.resolve(response({ url: '/uploads/photo.jpg?mediaToken=renewed' }));
+    await Promise.all([first, second, different]);
+  });
+  test('known expired links renew proactively without waiting for an image error', async () => {
+    const token = 'a.eyJleHAiOjF9.c';
+    expect(expiresAt('photo.jpg?mediaToken=' + token)).toBe(1000);
+    showFile('photo.jpg?mediaToken=' + token);
+    routes[authRoute] = () =>
+      response({ url: '/uploads/photo.jpg?mediaToken=current' });
+    await start();
+    expect(requests('POST', authPath)).toHaveLength(1);
+    expect(mainPicture().props.source.uri).toContain('mediaToken=current');
+    expect(
+      fileKind(
+        { filename: 'legacy.jpg', mimetype: 'application/pdf' },
+        'picture',
+      ),
+    ).toBe('document');
   });
 });

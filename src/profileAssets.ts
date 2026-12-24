@@ -5,7 +5,7 @@ import {
   errorCodes,
 } from '@react-native-documents/picker';
 import { launchImageLibrary } from 'react-native-image-picker';
-import { authenticatedRequest } from './config';
+import { authorizeMedia } from './mediaAccess';
 import { uploadProfileAsset } from './api';
 export type AssetType =
   | 'entityLogo'
@@ -116,17 +116,5 @@ export async function chooseAttachment(token: string, kind: AssetType) {
 }
 export async function freshAsset(token: string, value: string) {
   if (!assetUrl(value)) throw new Error('Invalid attachment');
-  const path = value.split('?')[0];
-  const result = await authenticatedRequest<{ url: string }>(
-    '/api/media/authorize',
-    token,
-    { method: 'POST', body: JSON.stringify({ path }) },
-  );
-  if (
-    !result.url ||
-    !assetUrl(result.url) ||
-    !result.url.startsWith(path + '?mediaToken=')
-  )
-    throw new Error('Attachment unavailable');
-  return result.url;
+  return authorizeMedia(token, value);
 }

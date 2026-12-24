@@ -7,7 +7,6 @@ import {
   KeyboardAvoidingView,
   Image,
   Linking,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -17,10 +16,10 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-import Video from 'react-native-video';
+import { PostAttachment, PostFile } from './src/PostAttachment';
 import { ProfileFields } from './src/ProfileFields';
 import { choosePhoto } from './src/profileAssets';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { CreateScreen } from './src/CreateScreen';
 import { colors, roleCopy, Role } from './src/theme';
 import { FeedTab, Screen } from './src/types';
 import { Session, login } from './src/auth';
@@ -43,7 +42,6 @@ import {
   Compliment,
   toggleFollow,
   getFollowStatus,
-  createPost,
 } from './src/api';
 import { Editor, ReportForm } from './src/PostForms';
 import {
@@ -101,7 +99,7 @@ type CardPost = {
   type: 'Text' | 'Video' | 'Blog';
   postLabel: string;
   contentType?: string;
-  mediaFilename?: string;
+  media?: PostFile;
   profilePicture?: string | null;
   visibility?: string;
   originalOwnerId?: string;
@@ -1031,45 +1029,61 @@ function formatPostDate(value?: string): string {
 
 function LinkedPostText({ text, title }: { text: string; title?: boolean }) {
   const [expanded, setExpanded] = useState(false);
-  const isLong = text.length > 280;
-  const visibleText =
-    isLong && !expanded ? `${text.slice(0, 280).trimEnd()}…` : text;
+  const collapsed = !expanded && text.length > 280;
+  const end = collapsed ? 280 : text.length;
+  const pieces: React.ReactNode[] = [];
+  const pattern =
+    /(?:https?:\/\/|www\.)[^\s<>"']+|\b(?:[a-z0-9-]{1,63}\.)+[a-z]{2,24}\b(?:\/[^\s<>"']*)?/gi;
+  let from = 0;
+  let match: RegExpExecArray | null;
+  // Parse before collapsing. A partially visible URL must keep its full target.
+  while ((match = pattern.exec(text)) && match.index < end) {
+    const index = match.index;
+    if (index && /[@\w]/.test(text[index - 1])) continue;
+    let url = match[0].replace(/[.,;:!?]+$/, '');
+    if (url.endsWith(')') && !url.includes('(')) url = url.slice(0, -1);
+    if (!url) continue;
+    if (index > from) pieces.push(text.slice(from, index));
+    const href = /^https?:\/\//i.test(url) ? url : 'https://' + url;
+    pieces.push(
+      <Text
+        key={index}
+        accessibilityRole="link"
+        accessibilityLabel={url}
+        style={styles.postLink}
+        onPress={() =>
+          Linking.openURL(href).catch(() =>
+            Alert.alert(
+              'Unable to open link',
+              'Check the address and try again.',
+            ),
+          )
+        }
+      >
+        {url.slice(0, end - index)}
+      </Text>,
+    );
+    from = index + url.length;
+  }
+  if (from < end) pieces.push(text.slice(from, end));
   return (
     <View>
       <Text style={title ? styles.postTitle : styles.postText}>
-        {visibleText
-          .split(/((?:https?:\/\/|www\.)[^\s]+)/gi)
-          .map((part, index) =>
-            /^https?:\/\//i.test(part) || /^www\./i.test(part) ? (
-              <Text
-                key={`${part}-${index}`}
-                style={styles.postLink}
-                onPress={() => openExternalLink(part)}
-              >
-                {part}
-              </Text>
-            ) : (
-              part
-            ),
-          )}
+        {pieces}
+        {collapsed ? '…' : ''}
       </Text>
-      {isLong ? (
+      {text.length > 280 && (
         <Pressable
-          onPress={() => setExpanded(value => !value)}
           accessibilityRole="button"
+          onPress={() => setExpanded(open => !open)}
         >
           <Text style={styles.readMore}>
             {expanded ? 'Read Less' : 'Read More'}
           </Text>
         </Pressable>
-      ) : null}
+      )}
     </View>
   );
-}
-
-function openExternalLink(value: string) {
-  const href = /^https?:\/\//i.test(value) ? value : `https://${value}`;
-  Linking.openURL(href).catch(() => undefined);
 }
 
 function toPostCard(post: RemotePost, viewer: string): CardPost {
@@ -1102,7 +1116,7 @@ function toPostCard(post: RemotePost, viewer: string): CardPost {
       post.type === 'Video' ? 'Video' : post.type === 'Blog' ? 'Blog' : 'Text',
     postLabel: postTypeLabel(post),
     contentType: post.contentType,
-    mediaFilename: post.metadata?.media?.filename,
+    media: post.metadata?.media,
     visibility: post.visibility,
     ...activityFor(post, viewer),
     spreads: post.numSpread || 0,
@@ -1276,7 +1290,6 @@ function PostCard({
   const copy = !!(state.originalOwnerId || state.originalPostId);
   const setState: (change: (current: CardPost) => CardPost) => void =
     onUpdate || updateLocal;
-  const [imageOpen, setImageOpen] = useState(false);
   const [panel, setPanel] = useState<ListAction | 'edit' | 'report' | 'tags'>();
   const [menuOpen, setMenuOpen] = useState(false);
   const [managing, setManaging] = useState(false);
@@ -1421,47 +1434,17 @@ function PostCard({
           <LinkedPostText title text={state.title} />
         )}
         {!!state.content && <LinkedPostText text={state.content} />}
-        {!state.title && !state.content && !state.mediaFilename && (
+        {!state.title && !state.content && !state.media?.filename && (
           <Text style={styles.postText}>
             Shared an update with the Thinkers community.
           </Text>
         )}
-        {state.mediaFilename && state.contentType === 'picture' ? (
-          <Pressable
-            onPress={() => setImageOpen(true)}
-            accessibilityRole="button"
-            accessibilityLabel="Open shared Thinkers photo"
-          >
-            <Image
-              source={{ uri: mediaUrl(state.mediaFilename) }}
-              style={styles.remoteImage}
-              resizeMode="cover"
-              accessibilityLabel="Shared Thinkers photo"
-            />
-          </Pressable>
-        ) : null}
-        {state.mediaFilename && state.contentType === 'video' ? (
-          <Video
-            source={{ uri: mediaUrl(state.mediaFilename) }}
-            style={styles.remoteVideo}
-            controls
-            resizeMode="contain"
+        {state.media && (
+          <PostAttachment
+            file={state.media}
+            hint={state.contentType}
+            token={token}
           />
-        ) : null}
-        {state.mediaFilename && state.contentType === 'audio' ? (
-          <Video
-            source={{ uri: mediaUrl(state.mediaFilename) }}
-            style={styles.audioPlayer}
-            controls
-          />
-        ) : null}
-        {state.type === 'Blog' && !state.mediaFilename && (
-          <View style={styles.blogPreview}>
-            <Text style={styles.blogTitle}>Blog article</Text>
-            <Text style={styles.blogText}>
-              Read the full article in Thinkers.
-            </Text>
-          </View>
         )}
         <View style={styles.actionRow}>
           <PostAction
@@ -1535,7 +1518,7 @@ function PostCard({
           postId={state.postId}
           title={state.title}
           content={state.content}
-          hasMedia={!!state.mediaFilename}
+          hasMedia={!!state.media?.filename}
           onClose={closePanel}
         />
       )}
@@ -1553,11 +1536,6 @@ function PostCard({
           (panel === 'saved' && owner)) && (
           <ActionUsers key={panel} {...peopleProps} action={panel} />
         )}
-      <MediaViewer
-        visible={imageOpen}
-        uri={state.mediaFilename ? mediaUrl(state.mediaFilename) : ''}
-        onClose={() => setImageOpen(false)}
-      />
     </>
   );
 }
@@ -1889,147 +1867,6 @@ function Avatar({
   );
 }
 
-function CreateScreen({
-  token,
-  userId,
-  onPublish,
-}: {
-  token: string;
-  userId: string;
-  onPublish: () => void;
-}) {
-  const [type, setType] = useState('Text');
-  const [title, setTitle] = useState('');
-  const [content, setContent] = useState('');
-  const [drafts, setDrafts] = useState<
-    Array<{ title: string; content: string; type: string }>
-  >([]);
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    AsyncStorage.getItem('@thinkersocial/drafts/' + userId)
-      .then(value => {
-        if (value) setDrafts(JSON.parse(value));
-      })
-      .catch(() => undefined);
-  }, [userId]);
-  const saveDraft = async () => {
-    const next = [...drafts, { title, content, type }];
-    try {
-      await AsyncStorage.setItem(
-        '@thinkersocial/drafts/' + userId,
-        JSON.stringify(next),
-      );
-      setDrafts(next);
-      Alert.alert('Draft saved', 'Your draft is available in Drafts.');
-    } catch {
-      Alert.alert('Draft could not be saved', 'Please try again.');
-    }
-  };
-  const publish = async () => {
-    if (type !== 'Text' || busy) return;
-    if (!content.trim()) {
-      Alert.alert('Missing content', 'Add content before publishing.');
-      return;
-    }
-    setBusy(true);
-    try {
-      await createPost(token, userId, content.trim(), title.trim());
-      onPublish();
-      Alert.alert('Published', 'Your post was published to ThinkerSocial.');
-      setTitle('');
-      setContent('');
-    } catch (error) {
-      Alert.alert(
-        'Publish failed',
-        error instanceof Error ? error.message : 'Please try again.',
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <ScrollView contentContainerStyle={styles.screenPad}>
-      <View style={styles.greetingRow}>
-        <Text style={styles.screenHeading}>Create</Text>
-        <Pressable
-          onPress={() =>
-            Alert.alert(
-              'Drafts',
-              drafts.length
-                ? `${drafts.length} saved draft(s) available on this device.`
-                : 'No saved drafts yet.',
-            )
-          }
-        >
-          <Text style={styles.linkText}>Drafts ({drafts.length})</Text>
-        </Pressable>
-      </View>
-      <View style={styles.chipRow}>
-        {['Text', 'Image', 'Audio', 'Video', 'Blog'].map(item => (
-          <Pressable
-            key={item}
-            onPress={() => setType(item)}
-            style={[
-              styles.contentType,
-              type === item && styles.contentTypeActive,
-            ]}
-          >
-            <Text
-              style={
-                type === item
-                  ? styles.contentTypeTextActive
-                  : styles.contentTypeText
-              }
-            >
-              {item}
-            </Text>
-          </Pressable>
-        ))}
-      </View>
-      <Text style={styles.fieldLabel}>Title</Text>
-      <TextInput
-        style={styles.input}
-        placeholder="Give your content a clear title"
-        value={title}
-        onChangeText={setTitle}
-      />
-      <Text style={styles.fieldLabel}>Content</Text>
-      <TextInput
-        style={[styles.input, styles.multiline]}
-        placeholder="Spread your ideas with the Thinkers community"
-        value={content}
-        onChangeText={setContent}
-        multiline
-        textAlignVertical="top"
-      />
-      <View style={styles.infoBox}>
-        <Text style={styles.infoText}>
-          {type === 'Text'
-            ? 'Anyone can see this text post.'
-            : 'Only public text posts can be published in this version. Select Text to publish or save a draft.'}
-        </Text>
-      </View>
-      <View style={styles.buttonRow}>
-        <Pressable style={styles.secondaryButton} onPress={saveDraft}>
-          <Text style={styles.secondaryButtonText}>Save draft</Text>
-        </Pressable>
-        <Pressable
-          style={[
-            styles.primaryButtonSmall,
-            (busy || type !== 'Text') && styles.buttonDisabled,
-          ]}
-          onPress={publish}
-          disabled={busy || type !== 'Text'}
-        >
-          <Text style={styles.primaryButtonText}>
-            {busy ? 'Publishing…' : 'Publish publicly'}
-          </Text>
-        </Pressable>
-      </View>
-    </ScrollView>
-  );
-}
-
 function LiveMessagesScreen({
   onOpenProfile,
   token,
@@ -2145,7 +1982,7 @@ function LiveMessagesScreen({
                 <Text style={styles.mutedText}>
                   {message.sender === userId ? 'You' : recipient}
                 </Text>
-                <Text style={styles.postText}>{message.text}</Text>
+                <LinkedPostText text={message.text || ''} />
               </View>
             ))}
           </View>
@@ -3091,16 +2928,20 @@ function TagRow({
       {tag.tagged_at && (
         <Text style={styles.mutedText}>{formatPostDate(tag.tagged_at)}</Text>
       )}
-      <LinkedPostText
-        text={tag.post.content || tag.post.title || 'Tagged post'}
-      />
-      {tag.post.metadata?.media?.filename &&
-        tag.post.contentType === 'picture' && (
-          <Image
-            source={{ uri: mediaUrl(tag.post.metadata.media.filename) }}
-            style={styles.remoteImage}
-          />
-        )}
+      {!!tag.post.title && tag.post.title !== tag.post.content && (
+        <LinkedPostText text={tag.post.title} title />
+      )}
+      {!!tag.post.content && <LinkedPostText text={tag.post.content} />}
+      {!tag.post.content && !tag.post.title && !tag.post.metadata?.media && (
+        <Text style={styles.mutedText}>Tagged post</Text>
+      )}
+      {tag.post.metadata?.media && (
+        <PostAttachment
+          token={token}
+          file={tag.post.metadata.media}
+          hint={tag.post.contentType}
+        />
+      )}
       {received && owner && (
         <TagReadStatus tag={tag} viewerId={viewerId} token={token} />
       )}
@@ -3165,72 +3006,6 @@ function LiveBlogScreen(props: ListProps) {
     />
   );
 }
-function MediaViewer({
-  visible,
-  uri,
-  onClose,
-}: {
-  visible: boolean;
-  uri: string;
-  onClose: () => void;
-}) {
-  const [scale, setScale] = useState(1);
-  useEffect(() => {
-    if (!visible) setScale(1);
-  }, [visible]);
-  return (
-    <Modal
-      visible={visible}
-      transparent
-      animationType="fade"
-      onRequestClose={onClose}
-    >
-      <View style={styles.mediaViewer}>
-        <Pressable
-          style={styles.mediaViewerClose}
-          onPress={onClose}
-          accessibilityRole="button"
-          accessibilityLabel="Close image viewer"
-        >
-          <Text style={styles.mediaViewerCloseText}>×</Text>
-        </Pressable>
-        <ScrollView
-          contentContainerStyle={styles.mediaViewerScroll}
-          maximumZoomScale={3}
-          minimumZoomScale={1}
-          centerContent
-          showsHorizontalScrollIndicator={false}
-          showsVerticalScrollIndicator={false}
-        >
-          <Image
-            source={{ uri }}
-            style={[styles.mediaViewerImage, { transform: [{ scale }] }]}
-            resizeMode="contain"
-          />
-        </ScrollView>
-        <View style={styles.zoomControls}>
-          <Pressable
-            style={styles.zoomButton}
-            onPress={() => setScale(value => Math.min(3, value + 0.5))}
-          >
-            <Text style={styles.zoomButtonText}>＋</Text>
-          </Pressable>
-          <Text style={styles.zoomLabel}>{Math.round(scale * 100)}%</Text>
-          <Pressable
-            style={styles.zoomButton}
-            onPress={() => setScale(value => Math.max(1, value - 0.5))}
-          >
-            <Text style={styles.zoomButtonText}>－</Text>
-          </Pressable>
-          <Pressable style={styles.zoomReset} onPress={() => setScale(1)}>
-            <Text style={styles.zoomResetText}>Reset</Text>
-          </Pressable>
-        </View>
-      </View>
-    </Modal>
-  );
-}
-
 function LiveSettingsScreen({
   token,
   userId,
@@ -3304,7 +3079,7 @@ const styles = StyleSheet.create({
   contentType: {paddingHorizontal: 14, paddingVertical: 10, borderRadius: 10, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border}, contentTypeActive: {backgroundColor: colors.primary, borderColor: colors.primary}, contentTypeText: {color: colors.text, fontWeight: '700', fontSize: 12}, contentTypeTextActive: {color: colors.surface, fontWeight: '700', fontSize: 12},
   screenPad: {padding: 18, paddingBottom: 28}, eyebrow: {fontSize: 11, fontWeight: '800', letterSpacing: 1, color: colors.muted}, screenHeading: {fontSize: 25, fontWeight: '800', color: colors.navy, marginTop: 4}, screenSubheading: {fontSize: 14, color: colors.muted, lineHeight: 20, marginTop: 6, marginBottom: 16}, sectionTitle: {fontSize: 18, fontWeight: '800', color: colors.navy, marginTop: 20, marginBottom: 10}, sectionHint: {fontSize: 12, color: colors.muted, marginBottom: 12}, greetingRow: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16}, roleBadge: {paddingHorizontal: 10, paddingVertical: 7, borderRadius: 99}, roleBadgeText: {fontSize: 12, fontWeight: '800'},
   createPrompt: {backgroundColor: colors.surface, borderRadius: 16, padding: 12, flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderColor: colors.border, marginBottom: 16}, avatar: {width: 38, height: 38, borderRadius: 19, backgroundColor: '#E9ECFF', justifyContent: 'center', alignItems: 'center', marginRight: 10}, avatarImage: {width: '100%', height: '100%', borderRadius: 19}, avatarImageSmall: {width: '100%', height: '100%', borderRadius: 22}, avatarText: {fontSize: 16, color: colors.primary, fontWeight: '800'}, promptText: {flex: 1, color: colors.muted, fontSize: 13}, addText: {fontSize: 25, color: colors.primary}, tabRow: {flexDirection: 'row', gap: 7, marginBottom: 8}, feedTab: {paddingHorizontal: 10, paddingVertical: 8, borderRadius: 10, backgroundColor: '#EEF0F6'}, feedTabActive: {backgroundColor: colors.primary}, feedTabText: {fontSize: 11, color: colors.text, fontWeight: '700'}, feedTabTextActive: {color: colors.surface},
-  card: {backgroundColor: colors.surface, borderRadius: 16, padding: 14, marginBottom: 12, borderWidth: 1, borderColor: colors.border}, postHeaderRow: {flexDirection: 'row', alignItems: 'center', marginBottom: 10}, postHeader: {flexDirection: 'row', alignItems: 'center'}, postHeaderAuthor: {flex: 1, minWidth: 0}, postName: {fontSize: 14, fontWeight: '800', color: colors.navy}, postMeta: {fontSize: 11, color: colors.muted, marginTop: 3}, postTypeLabel: {fontSize: 11, color: colors.primary, fontWeight: '800', marginTop: 3}, moreButton: {marginLeft: 6, paddingHorizontal: 2, paddingVertical: 4, width: 30, alignItems: 'center', justifyContent: 'center'}, more: {color: colors.muted, fontWeight: '800', letterSpacing: 1}, postText: {fontSize: 14, color: colors.text, lineHeight: 20}, postLink: {color: colors.primary, textDecorationLine: 'underline'}, readMore: {color: colors.primary, fontWeight: '800', fontSize: 12, marginTop: 6}, actionRow: {flexDirection: 'row', alignItems:'center',flexWrap:'wrap',columnGap:2,justifyContent: 'space-between', marginTop: 14, paddingTop: 4, borderTopWidth: 1, borderTopColor: '#F0F1F4'}, action: {fontSize: 12, color: colors.muted, fontWeight: '700'}, commentBox: {marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: colors.border}, commentInput: {backgroundColor: colors.background, borderRadius: 10, paddingHorizontal: 12, minHeight: 42, color: colors.text}, commentButton: {alignSelf: 'flex-end', backgroundColor: colors.primary, borderRadius: 9, paddingHorizontal: 16, paddingVertical: 9, marginTop: 7}, commentButtonText: {color: colors.surface, fontWeight: '800'}, commentText: {fontSize: 12, color: colors.text, lineHeight: 17, marginTop: 9}, commentAuthor: {fontWeight: '800', color: colors.navy}, profileDataCard: {backgroundColor: colors.surface, borderRadius: 16, borderWidth: 1, borderColor: colors.border, padding: 14, marginTop: 14}, profileDataRow: {flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: colors.border}, profileDataLabel: {fontSize: 12, color: colors.muted, fontWeight: '700'}, profileDataValue: {fontSize: 12, color: colors.text, maxWidth: '58%', textAlign: 'right'}, profileDataValueWide: {fontSize: 13, color: colors.text, lineHeight: 19}, profileTabsCard: {backgroundColor: colors.surface, borderRadius: 16, borderWidth: 1, borderColor: colors.border, padding: 12, marginTop: 14}, profileTabRow: {gap: 8, paddingVertical: 4}, profileTabButton: {paddingHorizontal: 12, paddingVertical: 9, borderRadius: 10, backgroundColor: '#EEF0F6'}, profileTabButtonActive: {backgroundColor: colors.primary}, profileTabButtonText: {fontSize: 11, color: colors.text, fontWeight: '700'}, profileTabButtonTextActive: {color: colors.surface}, profileTabLoader: {marginVertical: 22}, profileTabData: {marginTop: 10}, profileFieldBlock: {paddingVertical: 9, borderBottomWidth: 1, borderBottomColor: colors.border}, profileFieldInput: {backgroundColor: colors.background, borderRadius: 9, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 10, minHeight: 42, marginTop: 5, color: colors.text}, editProfileImage: {alignItems: 'center', marginVertical: 10}, mediaPlaceholder: {height: 130, backgroundColor: '#DDE5F8', borderRadius: 12, justifyContent: 'center', alignItems: 'center', marginTop: 12}, remoteImage: {width: '100%', height: 220, borderRadius: 12, marginTop: 12, backgroundColor: '#EEF0F6'}, mediaViewer: {flex: 1, backgroundColor: 'rgba(0,0,0,0.96)'}, mediaViewerScroll: {flexGrow: 1, justifyContent: 'center', alignItems: 'center'}, mediaViewerImage: {width: 360, height: 520}, mediaViewerClose: {position: 'absolute', zIndex: 2, top: 18, right: 18, width: 44, height: 44, borderRadius: 22, backgroundColor: 'rgba(255,255,255,0.18)', alignItems: 'center', justifyContent: 'center'}, mediaViewerCloseText: {fontSize: 32, lineHeight: 36, color: colors.surface, fontWeight: '300'}, zoomControls: {position: 'absolute', bottom: 24, alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: 'rgba(255,255,255,0.14)', borderRadius: 24, padding: 6}, zoomButton: {width: 38, height: 38, borderRadius: 19, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center'}, zoomButtonText: {fontSize: 24, lineHeight: 27, color: colors.navy}, zoomLabel: {minWidth: 48, textAlign: 'center', color: colors.surface, fontWeight: '800'}, zoomReset: {paddingHorizontal: 10, paddingVertical: 9}, zoomResetText: {color: colors.surface, fontWeight: '800'}, remoteVideo: {width: '100%', height: 220, borderRadius: 12, marginTop: 12, backgroundColor: '#101828'}, audioPlayer: {width: '100%', height: 64, marginTop: 12, backgroundColor: '#EEF0F6'}, videoLarge: {height: 190, backgroundColor: '#CBD5F4', borderRadius: 16, justifyContent: 'center', alignItems: 'center', marginVertical: 14}, playCircle: {fontSize: 34, color: colors.primary}, mediaText: {fontSize: 12, color: colors.navy, fontWeight: '800', marginTop: 6}, blogPreview: {backgroundColor: '#FFF6E9', padding: 12, borderRadius: 12, marginTop: 12}, blogTitle: {fontSize: 14, color: colors.navy, fontWeight: '800'}, blogText: {fontSize: 12, color: colors.muted, marginTop: 4},
+  card: {backgroundColor: colors.surface, borderRadius: 16, padding: 14, marginBottom: 12, borderWidth: 1, borderColor: colors.border}, postHeaderRow: {flexDirection: 'row', alignItems: 'center', marginBottom: 10}, postHeader: {flexDirection: 'row', alignItems: 'center'}, postHeaderAuthor: {flex: 1, minWidth: 0}, postName: {fontSize: 14, fontWeight: '800', color: colors.navy}, postMeta: {fontSize: 11, color: colors.muted, marginTop: 3}, postTypeLabel: {fontSize: 11, color: colors.primary, fontWeight: '800', marginTop: 3}, moreButton: {marginLeft: 6, paddingHorizontal: 2, paddingVertical: 4, width: 30, alignItems: 'center', justifyContent: 'center'}, more: {color: colors.muted, fontWeight: '800', letterSpacing: 1}, postText: {fontSize: 14, color: colors.text, lineHeight: 20}, postLink: {color: colors.primary, textDecorationLine: 'underline'}, readMore: {color: colors.primary, fontWeight: '800', fontSize: 12, marginTop: 6}, actionRow: {flexDirection: 'row', alignItems:'center',flexWrap:'wrap',columnGap:2,justifyContent: 'space-between', marginTop: 14, paddingTop: 4, borderTopWidth: 1, borderTopColor: '#F0F1F4'}, action: {fontSize: 12, color: colors.muted, fontWeight: '700'}, commentBox: {marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: colors.border}, commentInput: {backgroundColor: colors.background, borderRadius: 10, paddingHorizontal: 12, minHeight: 42, color: colors.text}, commentButton: {alignSelf: 'flex-end', backgroundColor: colors.primary, borderRadius: 9, paddingHorizontal: 16, paddingVertical: 9, marginTop: 7}, commentButtonText: {color: colors.surface, fontWeight: '800'}, commentText: {fontSize: 12, color: colors.text, lineHeight: 17, marginTop: 9}, commentAuthor: {fontWeight: '800', color: colors.navy}, profileDataCard: {backgroundColor: colors.surface, borderRadius: 16, borderWidth: 1, borderColor: colors.border, padding: 14, marginTop: 14}, profileDataRow: {flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: colors.border}, profileDataLabel: {fontSize: 12, color: colors.muted, fontWeight: '700'}, profileDataValue: {fontSize: 12, color: colors.text, maxWidth: '58%', textAlign: 'right'}, profileDataValueWide: {fontSize: 13, color: colors.text, lineHeight: 19}, profileTabsCard: {backgroundColor: colors.surface, borderRadius: 16, borderWidth: 1, borderColor: colors.border, padding: 12, marginTop: 14}, profileTabRow: {gap: 8, paddingVertical: 4}, profileTabButton: {paddingHorizontal: 12, paddingVertical: 9, borderRadius: 10, backgroundColor: '#EEF0F6'}, profileTabButtonActive: {backgroundColor: colors.primary}, profileTabButtonText: {fontSize: 11, color: colors.text, fontWeight: '700'}, profileTabButtonTextActive: {color: colors.surface}, profileTabLoader: {marginVertical: 22}, profileTabData: {marginTop: 10}, profileFieldBlock: {paddingVertical: 9, borderBottomWidth: 1, borderBottomColor: colors.border}, profileFieldInput: {backgroundColor: colors.background, borderRadius: 9, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 10, minHeight: 42, marginTop: 5, color: colors.text}, editProfileImage: {alignItems: 'center', marginVertical: 10}, mediaPlaceholder: {height: 130, backgroundColor: '#DDE5F8', borderRadius: 12, justifyContent: 'center', alignItems: 'center', marginTop: 12}, videoLarge: {height: 190, backgroundColor: '#CBD5F4', borderRadius: 16, justifyContent: 'center', alignItems: 'center', marginVertical: 14}, playCircle: {fontSize: 34, color: colors.primary}, mediaText: {fontSize: 12, color: colors.navy, fontWeight: '800', marginTop: 6},
   searchInput: {backgroundColor: colors.surface, borderRadius: 12, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 14, height: 46, color: colors.text, marginBottom: 18}, input: {backgroundColor: colors.surface, borderRadius: 12, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 13, minHeight: 46, color: colors.text, marginBottom: 14}, multiline: {minHeight: 120, paddingTop: 12}, fieldLabel: {fontSize: 12, fontWeight: '800', color: colors.navy, marginBottom: 7, marginTop: 8}, chipRow: {flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10}, chip: {backgroundColor: '#EEF0F6', borderRadius: 99, paddingHorizontal: 11, paddingVertical: 8, fontSize: 11, color: colors.text, fontWeight: '700'}, filterCard: {backgroundColor: colors.surface, borderRadius: 14, borderWidth: 1, borderColor: colors.border, padding: 13, gap: 13}, filterText: {fontSize: 13, color: colors.text}, buttonRow: {flexDirection: 'row', gap: 10, marginTop: 8}, primaryButtonSmall: {flex: 1, backgroundColor: colors.action, paddingVertical: 14, borderRadius: 12, alignItems: 'center'}, secondaryButton: {borderWidth: 1, borderColor: colors.primary, paddingVertical: 13, borderRadius: 12, alignItems: 'center', paddingHorizontal: 20}, secondaryButtonText: {color: colors.primary, fontWeight: '800'}, infoBox: {backgroundColor: '#E8F2FF', padding: 12, borderRadius: 12, marginBottom: 8}, infoText: {fontSize: 12, color: colors.navy, lineHeight: 18},
   groupTitle: {fontSize: 13, fontWeight: '800', color: colors.navy, paddingVertical: 10}, messageRow: {backgroundColor: colors.surface, borderRadius: 14, padding: 12, flexDirection: 'row', alignItems: 'center', marginBottom: 8, borderWidth: 1, borderColor: colors.border}, onlineDot: {position: 'absolute', width: 10, height: 10, borderRadius: 5, backgroundColor: colors.success, bottom: 0, right: 1, borderWidth: 2, borderColor: colors.surface}, mutedText: {fontSize: 12, color: colors.muted, lineHeight: 18}, composer: {paddingVertical: 10, backgroundColor: colors.surface, flexDirection: 'row', alignItems: 'center'}, composerInput: {flex: 1, backgroundColor: colors.background, borderRadius: 22, paddingHorizontal: 15, height: 44, color: colors.text}, sendButton: {width: 42, height: 42, borderRadius: 21, backgroundColor: colors.primary, justifyContent: 'center', alignItems: 'center', marginLeft: 8}, sendText: {color: colors.surface, fontSize: 18},
   notificationRow: {backgroundColor: colors.surface, borderRadius: 14, padding: 13, flexDirection: 'row', alignItems: 'center', marginBottom: 8, borderWidth: 1, borderColor: colors.border}, notificationIcon: {fontSize: 22, color: colors.primary, marginRight: 12}, unreadDot: {width: 8, height: 8, borderRadius: 4, backgroundColor: colors.action}, emptyState: {padding: 26, alignItems: 'center', justifyContent: 'center', flex: 1}, emptyTitle: {fontSize: 18, fontWeight: '800', color: colors.navy, marginBottom: 6},

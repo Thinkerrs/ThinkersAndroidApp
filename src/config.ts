@@ -90,12 +90,22 @@ export async function authenticatedRequest<T>(
   token: string,
   options: RequestInit = {},
 ): Promise<T> {
-  const observer = currentSession;
-  try {
-    const data = await apiRequest<T>(path, {
+  return withSession(token, () =>
+    apiRequest<T>(path, {
       ...options,
       headers: { ...(options.headers || {}), Authorization: `Bearer ${token}` },
-    });
+    }),
+  );
+}
+
+// Fetch and upload requests must expire only the session that started them.
+export async function withSession<T>(
+  token: string,
+  send: () => Promise<T>,
+): Promise<T> {
+  const observer = currentSession;
+  try {
+    const data = await send();
     const envelope = data as
       | { profileLocked?: string; status?: string; message?: string }
       | undefined;

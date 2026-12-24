@@ -274,10 +274,11 @@ export async function sendMessage(token: string, sender: string, receiver: strin
   });
 }
 
-export async function createPost(token: string, userId: string, content: string, title = '') {
-  return authenticatedRequest<{status: string; post?: RemotePost}>('/api/post', token, {
-    method: 'POST',
-    body: JSON.stringify({user_id: userId, title, content, type: 'Post', visibility: 'Public'}),
+export type Publication = {user_id: string; title: string; content: string; visibility: 'Public' | 'Friends/Followers' | 'Lock'; type: 'Post' | 'Blog'};
+export type Published = {status: string; message?: string; insertedId?: string};
+export function createPost(token: string, data: Publication) {
+  return authenticatedRequest<Published>('/api/post', token, {
+    method: 'POST', body: JSON.stringify(data),
   });
 }
 
