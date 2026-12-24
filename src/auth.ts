@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Keychain from 'react-native-keychain';
-import { apiRequest, ApiError } from './config';
+import { apiRequest, ApiError, authenticatedRequest } from './config';
 
 const LEGACY_KEY = '@thinkersocial/session';
 const service = 'com.thinkersocial.mobile.session';
@@ -56,7 +56,7 @@ async function persist(session: Session) {
 export async function login(
   identifier: string,
   password: string,
-): Promise<Session> {
+): Promise<Session | { pendingTerms: Session }> {
   const result = await apiRequest<LoginResponse>('/api/login', {
     method: 'POST',
     body: JSON.stringify({ identifier, password }),
@@ -69,9 +69,34 @@ export async function login(
   };
   if (result?.status !== 'success' || !valid(session))
     throw new Error('Sign-in could not be verified.');
+  // Keep a provisional login out of storage and the signed-in navigation stack.
+  if (result.termsReacceptanceRequired) return { pendingTerms: session };
+  return saveLogin(session);
+}
+
+async function saveLogin(session: Session) {
   await persist(session);
   await AsyncStorage.removeItem(LEGACY_KEY);
   return session;
+}
+
+export async function acceptTerms(session: Session) {
+  const result = await authenticatedRequest<{ status: string }>(
+    '/api/accept-terms',
+    session.token,
+    { method: 'POST', body: '{}' },
+  );
+  if (result?.status !== 'success')
+    throw Error('Could not confirm acceptance. Please retry.');
+  return saveLogin(session);
+}
+
+export function declineTerms(session: Session) {
+  // The provisional token never became an active device session.
+  return authenticatedRequest('/api/logout', session.token, {
+    method: 'POST',
+    body: JSON.stringify({ user_id: session.userId }),
+  }).catch(() => undefined);
 }
 
 export async function restoreSession(): Promise<Session | null> {

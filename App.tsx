@@ -22,7 +22,16 @@ import { choosePhoto } from './src/profileAssets';
 import { CreateScreen } from './src/CreateScreen';
 import { colors, roleCopy, Role } from './src/theme';
 import { FeedTab, Screen } from './src/types';
-import { Session, login } from './src/auth';
+import { Session, login, acceptTerms, declineTerms } from './src/auth';
+import { Registration, Recovery } from './src/Registration';
+import { HelpScreen, SettingsScreen } from './src/SettingsScreen';
+import {
+  Action,
+  Input,
+  ErrorNote,
+  openDocument,
+  s as accountStyles,
+} from './src/AccountControls';
 import {
   getPosts,
   searchPosts,
@@ -37,7 +46,6 @@ import {
   searchUsers,
   getNotifications,
   getStats,
-  getPrivacy,
   getUserDetail,
   getProfileTab,
   uploadProfileImage,
@@ -45,7 +53,7 @@ import {
   toggleFollow,
   getFollowStatus,
 } from './src/api';
-import { Editor, ReportForm } from './src/PostForms';
+import { Editor, ReportForm, Submit, useSubmission } from './src/PostForms';
 import {
   ActionUsers,
   TagPeople,
@@ -94,7 +102,7 @@ import {
   Problem,
 } from './src/RequestState';
 
-type AuthMode = 'login' | 'register';
+type AuthMode = 'login' | 'register' | 'recover';
 
 const roles: Role[] = ['Socializer', 'Researcher', 'Investor'];
 
@@ -144,16 +152,7 @@ const menuItems: Array<{ screen: Screen; label: string; icon: string }> = [
 
 function AppContent() {
   const { account, retry, signOut, signedIn, checkFailed } = useAccount();
-  const [authMode, setAuthMode] = useState<AuthMode>('login');
-  const [selectedRole, setSelectedRole] = useState<Role>('Socializer');
-  useEffect(() => {
-    if (authMode !== 'register') return;
-    const listener = BackHandler.addEventListener('hardwareBackPress', () => {
-      setAuthMode('login');
-      return true;
-    });
-    return () => listener.remove();
-  }, [authMode]);
+
   if (account.kind === 'pending') return <LoadingScreen />;
   if (account.kind === 'blocked') {
     const message = {
@@ -191,16 +190,7 @@ function AppContent() {
     );
   }
   if (account.kind === 'login')
-    return (
-      <AuthScreen
-        expired={account.expired}
-        mode={authMode}
-        role={selectedRole}
-        setMode={setAuthMode}
-        setRole={setSelectedRole}
-        onComplete={signedIn}
-      />
-    );
+    return <AuthScreen expired={account.expired} onComplete={signedIn} />;
   return (
     <SignedIn
       key={account.session.userId}
@@ -355,58 +345,77 @@ function LoadingScreen() {
 
 function AuthScreen({
   expired,
-  mode,
-  role,
-  setMode,
-  setRole,
   onComplete,
 }: {
   expired?: boolean;
-  mode: AuthMode;
-  role: Role;
-  setMode: (mode: AuthMode) => void;
-  setRole: (role: Role) => void;
   onComplete: (session: Session) => void;
 }) {
-  const [name, setName] = useState('');
+  const [mode, setMode] = useState<AuthMode>('login');
   const [identifier, setIdentifier] = useState('');
-  const [email, setEmail] = useState('');
-  const [country, setCountry] = useState('India');
   const [password, setPassword] = useState('');
-  const [researchArea, setResearchArea] = useState('');
-  const [investmentRange, setInvestmentRange] = useState('');
-  const [submitting, setSubmitting] = useState(false);
-
-  const submit = async () => {
-    if (mode === 'login' && (!identifier.trim() || !password.trim())) {
+  const [pending, setPending] = useState<Session>();
+  const [notice, setNotice] = useState('');
+  const task = useSubmission();
+  const { busy, run, clear, error } = task;
+  const back = useCallback(() => {
+    if (!pending && mode === 'login') return false;
+    if (busy) return true;
+    if (pending) {
+      declineTerms(pending);
+      setPending(undefined);
+    }
+    clear();
+    setPassword('');
+    setNotice('');
+    setMode('login');
+    return true;
+  }, [pending, mode, busy, clear]);
+  useEffect(() => {
+    const listener = BackHandler.addEventListener('hardwareBackPress', back);
+    return () => listener.remove();
+  }, [back]);
+  function go(next: AuthMode) {
+    clear();
+    setNotice('');
+    setPassword('');
+    setMode(next);
+  }
+  function done(name: string, message: string) {
+    setIdentifier(name);
+    setNotice(message);
+    setMode('login');
+    setPassword('');
+  }
+  function submit() {
+    if (!identifier.trim() || !password.trim()) {
       Alert.alert(
         'Missing details',
         'Enter your email or username and password.',
       );
       return;
     }
-    if (mode === 'register') {
-      Alert.alert(
-        'Registration verification required',
-        'New accounts require email OTP verification and a phone number. That secure registration flow is being connected next.',
-      );
-      return;
-    }
-    setSubmitting(true);
-    try {
-      const nextSession = await login(identifier.trim(), password);
-      onComplete(nextSession);
-    } catch (error) {
-      const message =
-        error instanceof ApiError || error instanceof Error
-          ? error.message
-          : 'Unable to connect to ThinkerSocial.';
-      Alert.alert('Login failed', message);
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
+    run(async () => {
+      setNotice('');
+      const result = await login(identifier.trim(), password);
+      setPassword('');
+      if ('pendingTerms' in result) setPending(result.pendingTerms);
+      else onComplete(result);
+    });
+  }
+  function approve() {
+    if (!pending) return;
+    run(async () => {
+      try {
+        onComplete(await acceptTerms(pending));
+      } catch (reason) {
+        if (reason instanceof ApiError && reason.status === 401) {
+          setPending(undefined);
+          throw Error('Your session has expired. Please sign in again.');
+        }
+        throw reason;
+      }
+    });
+  }
   return (
     <SafeAreaView style={styles.safeArea}>
       <KeyboardAvoidingView
@@ -414,6 +423,7 @@ function AuthScreen({
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
         <ScrollView
+          key={pending ? 'terms' : mode}
           contentContainerStyle={styles.authScroll}
           keyboardShouldPersistTaps="handled"
         >
@@ -427,132 +437,129 @@ function AuthScreen({
           <Text style={styles.authWelcome}>
             Welcome to the world of Thinkers
           </Text>
-          {expired && mode === 'login' && (
+          {expired && !pending && mode === 'login' && !notice && !error && (
             <Text style={styles.infoText} accessibilityRole="alert">
               Your session has expired. Please sign in again.
             </Text>
           )}
           <View style={styles.authCard}>
-            <Text style={styles.title}>
-              {mode === 'login' ? 'Login' : 'Create new account'}
-            </Text>
-            {mode === 'register' && (
-              <Field
-                label="Full name"
-                value={name}
-                onChangeText={setName}
-                placeholder="Your full name"
-              />
-            )}
-            <Field
-              label={mode === 'login' ? 'Email or username' : 'Username'}
-              value={identifier}
-              onChangeText={setIdentifier}
-              placeholder={
-                mode === 'login'
-                  ? 'Enter email or username'
-                  : 'Choose a username'
-              }
-            />
-            {mode === 'register' && (
-              <Field
-                label="Email"
-                value={email}
-                onChangeText={setEmail}
-                placeholder="you@example.com"
-                keyboardType="email-address"
-              />
-            )}
-            <Field
-              label="Password"
-              value={password}
-              onChangeText={setPassword}
-              placeholder="Enter password"
-              secureTextEntry
-            />
-            {mode === 'register' && (
-              <Field
-                label="Country"
-                value={country}
-                onChangeText={setCountry}
-                placeholder="Country"
-              />
-            )}
-            {mode === 'register' && (
+            {pending ? (
               <>
-                <Text style={styles.fieldLabel}>Choose your role</Text>
-                <View style={styles.roleRow}>
-                  {roles.map(item => (
-                    <RolePill
-                      key={item}
-                      role={item}
-                      active={item === role}
-                      onPress={() => setRole(item)}
-                    />
-                  ))}
-                </View>
-                <Text style={styles.roleDescription}>
-                  {roleCopy[role].tagline} {roleCopy[role].description}
+                <Text style={styles.title}>Updated terms</Text>
+                <Text style={accountStyles.note}>
+                  Review the current Terms &amp; Conditions before continuing.
+                  Declining returns you to sign-in.
                 </Text>
-                {role === 'Researcher' && (
-                  <Field
-                    label="Area of research"
-                    value={researchArea}
-                    onChangeText={setResearchArea}
-                    placeholder="Technology, health, education..."
-                  />
+                <Action
+                  label="Read Terms & Conditions"
+                  onPress={() => openDocument('Terms & Conditions')}
+                />
+                <ErrorNote message={error} />
+                <Submit
+                  label="Accept and continue"
+                  busy={busy}
+                  onPress={approve}
+                />
+                <Action
+                  label="Decline and sign out"
+                  disabled={busy}
+                  onPress={back}
+                />
+              </>
+            ) : mode === 'register' ? (
+              <>
+                <Registration task={task} done={done} />
+                <Action
+                  label="Already have an account? Login"
+                  disabled={busy}
+                  onPress={back}
+                />
+              </>
+            ) : mode === 'recover' ? (
+              <>
+                <Recovery task={task} done={done} initialName={identifier} />
+                <Action label="Back to login" disabled={busy} onPress={back} />
+              </>
+            ) : (
+              <>
+                <Text style={styles.title}>Login</Text>
+                {!!notice && (
+                  <Text
+                    accessibilityLiveRegion="polite"
+                    style={accountStyles.success}
+                  >
+                    {notice}
+                  </Text>
                 )}
-                {role === 'Investor' && (
-                  <Field
-                    label="Investment range"
-                    value={investmentRange}
-                    onChangeText={setInvestmentRange}
-                    placeholder="Select amount range"
-                  />
-                )}
+                <Input
+                  label="Email or username"
+                  value={identifier}
+                  onChangeText={value => {
+                    clear();
+                    setIdentifier(value);
+                  }}
+                  placeholder="Enter email or username"
+                  editable={!busy}
+                  autoComplete="username"
+                />
+                <Input
+                  label="Password"
+                  value={password}
+                  onChangeText={value => {
+                    clear();
+                    setPassword(value);
+                  }}
+                  placeholder="Enter password"
+                  secureTextEntry
+                  editable={!busy}
+                  autoComplete="current-password"
+                />
+                <ErrorNote message={error} />
+                <Pressable
+                  style={[styles.primaryButton, busy && styles.buttonDisabled]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Login"
+                  onPress={submit}
+                  disabled={busy}
+                >
+                  {busy ? (
+                    <ActivityIndicator color="#FFFFFF" />
+                  ) : (
+                    <Text style={styles.primaryButtonText}>Login</Text>
+                  )}
+                </Pressable>
+                <Action
+                  label="Forgot password?"
+                  disabled={busy}
+                  onPress={() => go('recover')}
+                />
+                <Action
+                  label="Create a new account"
+                  disabled={busy}
+                  onPress={() => go('register')}
+                />
               </>
             )}
-            <Pressable
-              style={[
-                styles.primaryButton,
-                submitting && styles.buttonDisabled,
-              ]}
-              onPress={submit}
-              disabled={submitting}
-            >
-              {submitting ? (
-                <ActivityIndicator color="#FFFFFF" />
-              ) : (
-                <Text style={styles.primaryButtonText}>
-                  {mode === 'login' ? 'Login' : 'Register'}
-                </Text>
-              )}
-            </Pressable>
-            {mode === 'login' && (
-              <Pressable
-                onPress={() =>
-                  Alert.alert(
-                    'Password recovery',
-                    'We will send a secure recovery link to your registered email.',
-                  )
-                }
-              >
-                <Text style={styles.linkText}>Forgot password?</Text>
-              </Pressable>
-            )}
-            <Pressable
-              onPress={() => setMode(mode === 'login' ? 'register' : 'login')}
-            >
-              <Text style={styles.switchText}>
-                {mode === 'login'
-                  ? 'Create a new account'
-                  : 'Already have an account? Login'}
-              </Text>
-            </Pressable>
           </View>
-          <Text style={styles.authFooter}>
-            {'Terms & Conditions  ·  Privacy  ·  Help'}
-          </Text>
+          <View style={accountStyles.footer}>
+            {(['Terms & Conditions', 'Privacy', 'Help'] as const).map(
+              (name, index) => (
+                <React.Fragment key={name}>
+                  {index > 0 && (
+                    <Text style={accountStyles.footerText}>{'  ·  '}</Text>
+                  )}
+                  <Pressable
+                    accessibilityRole="link"
+                    accessibilityLabel={name}
+                    onPress={() => openDocument(name)}
+                    style={accountStyles.action}
+                  >
+                    <Text style={accountStyles.footerText}>{name}</Text>
+                  </Pressable>
+                </React.Fragment>
+              ),
+            )}
+          </View>
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
@@ -731,16 +738,9 @@ function MainScreen({
         />
       );
     case 'settings':
-      return (
-        <LiveSettingsScreen token={session.token} userId={session.userId} />
-      );
+      return <SettingsScreen session={session} />;
     case 'help':
-      return (
-        <SimpleScreen
-          title="Help"
-          text="Find answers, report an issue, or contact Thinkers support."
-        />
-      );
+      return <HelpScreen token={session.token} />;
     default:
       return (
         <HomeScreen
@@ -3189,51 +3189,11 @@ function DiscoveryScreen({
     />
   );
 }
-function LiveSettingsScreen({
-  token,
-  userId,
-}: {
-  token: string;
-  userId: string;
-}) {
-  const request = useResource(userId, () => getPrivacy(token, userId));
-  return (
-    <RouteScroll contentContainerStyle={styles.screenPad}>
-      <Text style={styles.screenHeading}>Settings</Text>
-      <Text style={styles.screenSubheading}>
-        Privacy, security, notifications, language, and account controls.
-      </Text>
-      <View style={styles.card}>
-        <Text style={styles.postName}>Privacy settings</Text>
-        <RequestState state={request} subject="privacy settings" />
-        {request.data && (
-          <Text style={styles.mutedText}>
-            Your privacy settings are connected to your Thinkers account.
-          </Text>
-        )}
-      </View>
-      <View style={styles.card}>
-        <Text style={styles.postName}>Security</Text>
-        <Text style={styles.mutedText}>
-          Your saved sign-in is protected by your device.
-        </Text>
-      </View>
-      <View style={styles.card}>
-        <Text style={styles.postName}>Application</Text>
-        <Text style={styles.mutedText}>ThinkerSocial · Production API</Text>
-      </View>
-    </RouteScroll>
-  );
-}
-
-function SimpleScreen({title, text}: {title: string; text: string}) { return <View style={styles.emptyState}><Text style={styles.screenHeading}>{title}</Text><Text style={styles.mutedText}>{text}</Text></View>; }
 
 function BottomNav({screen, onNavigate}: {screen: Screen; onNavigate: (screen: Screen) => void}) { const items: Array<{screen: Screen; label: string; icon: string}> = [{screen: 'home', label: 'Home', icon: '⌂'}, {screen: 'search', label: 'Search', icon: '⌕'}, {screen: 'create', label: 'Create', icon: '+'}, {screen: 'messages', label: 'Messages', icon: '✉'}, {screen: 'notifications', label: 'Alerts', icon: '♧'}, {screen: 'profile', label: 'Profile', icon: '◯'}]; return <View style={styles.bottomNav}>{items.map(item => <Pressable key={item.screen} style={styles.bottomItem} onPress={() => onNavigate(item.screen)}><Text style={[styles.bottomIcon, screen === item.screen && styles.bottomActive]}>{item.icon}</Text><Text style={[styles.bottomLabel, screen === item.screen && styles.bottomActive]}>{item.label}</Text></Pressable>)}</View>; }
 
 function Drawer({onSelf,role, profilePicture, selected, onClose, onNavigate, onLogout}: {onSelf:()=>void;role: Role; profilePicture?: string | null; selected: Screen; onClose: () => void; onNavigate: (screen: Screen) => void; onLogout: () => void}) { return <View style={styles.drawerOverlay}><Pressable style={styles.drawerScrim} onPress={onClose} /><View style={styles.drawer}><View style={styles.drawerHeader}><Pressable accessibilityRole="button" accessibilityLabel="View my profile" onPress={onSelf}><Avatar name="You" role={role} profilePicture={profilePicture} small /></Pressable><View><Text style={styles.drawerTitle}>Thinkers</Text><Text style={[styles.drawerRole, {color: colors.roles[role]}]}>{roleInitial(role)} · {role}</Text></View><Pressable onPress={onClose}><Text style={styles.close}>×</Text></Pressable></View><ScrollView>{menuItems.map(item => <Pressable key={item.screen} style={[styles.drawerItem, selected === item.screen && styles.drawerItemActive]} onPress={() => onNavigate(item.screen)}><Text style={styles.drawerIcon}>{item.icon}</Text><Text style={styles.drawerLabel}>{item.label}</Text></Pressable>)}<Pressable style={styles.drawerItem} onPress={onLogout}><Text style={styles.drawerIcon}>↪</Text><Text style={styles.drawerLabel}>Logout</Text></Pressable></ScrollView></View></View>; }
 
-function RolePill({role, active, onPress}: {role: Role; active: boolean; onPress: () => void}) { return <Pressable onPress={onPress} style={[styles.rolePill, active && {borderColor: colors.roles[role], backgroundColor: `${colors.roles[role]}18`}]}><Text style={[styles.rolePillText, active && {color: colors.roles[role]}]}>{role}</Text></Pressable>; }
-function Field({label, value, onChangeText, placeholder, secureTextEntry, keyboardType}: {label: string; value: string; onChangeText: (value: string) => void; placeholder: string; secureTextEntry?: boolean; keyboardType?: 'default' | 'email-address'}) { return <View><Text style={styles.fieldLabel}>{label}</Text><TextInput style={styles.input} value={value} onChangeText={onChangeText} placeholder={placeholder} placeholderTextColor="#98A2B3" secureTextEntry={secureTextEntry} keyboardType={keyboardType} autoCapitalize="none" /></View>; }
 
 const styles = StyleSheet.create({
   sharer:{flexDirection:'row',alignItems:'center',gap:6,paddingBottom:9,marginBottom:10,borderBottomWidth:1,borderBottomColor:colors.border},

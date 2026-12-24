@@ -4379,3 +4379,599 @@ describe('Phase 3B continuation by section', () => {
     expect(contents()).not.toContain('Load more tags');
   });
 });
+
+describe('Phase 4A sign-in and verified registration', () => {
+  const otpSend = 'POST /api/email-otp/send';
+  const otpVerify = 'POST /api/email-otp/verify';
+  const sent = () => requests('POST', '/api/email-otp/send');
+  const ok = () => response({ status: 'success' });
+  async function atLogin() {
+    jest.mocked(AsyncStorage.getItem).mockResolvedValueOnce(null);
+    await start();
+  }
+  async function requiresTerms() {
+    routes['POST /api/login'] = () =>
+      response({
+        status: 'success',
+        user_id: 'me',
+        user_role: 'Socializer',
+        username: 'Tester',
+        token: 'provisional',
+        termsReacceptanceRequired: true,
+      });
+    await atLogin();
+    await typeIn('Enter email or username', 'Tester');
+    await typeIn('Enter password', 'example-only');
+    await press('Login');
+    expect(contents()).toContain('Updated terms');
+    expect(Keychain.setGenericPassword).not.toHaveBeenCalled();
+    expect(requests('GET', '/api/post')).toHaveLength(0);
+  }
+  beforeEach(() => {
+    routes[otpSend] = ok;
+    routes[otpVerify] = ok;
+    routes['POST /api/register'] = ok;
+    routes['POST /api/email-otp/password-mail'] = ok;
+  });
+  test('a required terms decision blocks the feed and a failed acceptance can be retried', async () => {
+    await requiresTerms();
+    routes['POST /api/accept-terms'] = () =>
+      response({ message: 'Try again later' }, 503);
+    await press('Accept and continue');
+    expect(contents()).toContain('Try again later');
+    expect(Keychain.setGenericPassword).not.toHaveBeenCalled();
+    expect(requests('GET', '/api/post')).toHaveLength(0);
+    routes['POST /api/accept-terms'] = ok;
+    await press('Accept and continue');
+    expect(Keychain.setGenericPassword).toHaveBeenCalledTimes(1);
+    const saved = JSON.parse(
+      jest.mocked(Keychain.setGenericPassword).mock.calls[0][1],
+    );
+    expect(saved).toEqual({
+      userId: 'me',
+      role: 'Socializer',
+      username: 'Tester',
+      token: 'provisional',
+    });
+    expect(contents()).toContain('Your Thinkers feed');
+    const accept = jest
+      .mocked(fetch)
+      .mock.calls.find(([url]) => String(url).endsWith('/api/accept-terms'));
+    expect(accept?.[1]?.headers).toMatchObject({
+      Authorization: 'Bearer provisional',
+    });
+  });
+  test('decline discards provisional login and clears the password without accepting', async () => {
+    routes['POST /api/logout'] = ok;
+    await requiresTerms();
+    await press('Decline and sign out');
+    expect(field('Enter password').props.value).toBe('');
+    expect(requests('POST', '/api/logout')).toHaveLength(1);
+    expect(requests('POST', '/api/accept-terms')).toHaveLength(0);
+    expect(Keychain.setGenericPassword).not.toHaveBeenCalled();
+    expect(AsyncStorage.setItem).not.toHaveBeenCalled();
+  });
+  test('an expired provisional session returns to login without a saved credential', async () => {
+    await requiresTerms();
+    routes['POST /api/accept-terms'] = () => response({}, 401);
+    await press('Accept and continue');
+    expect(contents()).toContain('Your session has expired.');
+    expect(contents()).not.toContain('Updated terms');
+    expect(Keychain.setGenericPassword).not.toHaveBeenCalled();
+  });
+  test('all three sign-in footer links open the deployed documents', async () => {
+    const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+    await atLogin();
+    for (const name of ['Terms & Conditions', 'Privacy', 'Help'])
+      await press(name);
+    expect(open.mock.calls.map(([uri]) => uri)).toEqual(
+      ['termsAndConditions', 'privacyPolicy', 'userGuide'].map(
+        page => 'https://thinkersocial.com/assets/' + page + '.html',
+      ),
+    );
+    open.mockRejectedValueOnce(Error('browser unavailable'));
+    await press('Help');
+    expect(Alert.alert).toHaveBeenCalledWith(
+      'Could not open Help',
+      expect.any(String),
+    );
+  });
+  async function fill(role: Role) {
+    await atLogin();
+    await press('Create a new account');
+    await press(role);
+    await typeIn('Your full name', 'Demo Person');
+    await typeIn('Choose a username', 'demo_member');
+    await typeIn('you@example.com', 'Demo@Example.test ');
+    await typeIn('Phone number', '98765 43210');
+    await typeIn('Enter password', 'TestOnly1234');
+    await typeIn('Confirm password', 'TestOnly1234');
+  }
+  test.each(['Socializer', 'Researcher', 'Investor'] as Role[])(
+    '%s registers only after confirming the correct OTP for its normalized details',
+    async role => {
+      await fill(role);
+      if (role === 'Researcher') {
+        await press('Area of interest');
+        await press('Technology');
+        await press('Area of research');
+        await press('Machine Learning (ML)');
+      }
+      if (role === 'Investor') {
+        await press('Investment range');
+        await press('Below ₹10 Lakh');
+      }
+      await press('Send registration code');
+      expect(sent()).toHaveLength(0);
+      await press('I accept the Terms & Conditions');
+      await press('Send registration code');
+      expect(sent()[0].body).toEqual({
+        type: 'new',
+        otpType: 'registration',
+        userQuery: 'demo@example.test',
+        email: 'demo@example.test',
+        username: 'demo_member',
+        phone: '9876543210',
+      });
+      expect(requests('POST', '/api/register')).toHaveLength(0);
+      routes[otpVerify] = () => response({ message: 'Invalid OTP' }, 400);
+      await typeIn('Verification code', '123456');
+      await press('Verify and register');
+      expect(contents()).toContain('Invalid OTP');
+      expect(requests('POST', '/api/register')).toHaveLength(0);
+      routes[otpVerify] = ok;
+      await typeIn('Verification code', '001234');
+      await press('Verify and register');
+      expect(requests('POST', '/api/email-otp/verify')[1].body).toEqual({
+        userQuery: 'demo@example.test',
+        otpType: 'registration',
+        type: 'new',
+        otp: '001234',
+      });
+      expect(requests('POST', '/api/register')[0].body).toMatchObject({
+        fullName: 'Demo Person',
+        role,
+        username: 'demo_member',
+        email: 'demo@example.test',
+        terms: true,
+        phone: '9876543210',
+        countryCode: '+91',
+        country: 'India',
+        researchArea: role === 'Researcher' ? 'technology' : '',
+        researchSubField: role === 'Researcher' ? 'ml' : '',
+        investmentAmount: role === 'Investor' ? 'below-10lakh' : '',
+      });
+      expect(contents()).toContain('Account created.');
+      expect(field('Enter password').props.value).toBe('');
+      expect(field('Enter email or username').props.value).toBe('demo_member');
+      expect(Keychain.setGenericPassword).not.toHaveBeenCalled();
+    },
+  );
+  test('optional registration photo uses multipart after verification and keeps the selected member details', async () => {
+    const runtime = globalThis as typeof globalThis & {
+      FormData: typeof FormData;
+    };
+    const original = runtime.FormData;
+    try {
+      runtime.FormData = jest.requireActual(
+        'react-native/Libraries/Network/FormData',
+      ).default;
+      await fill('Investor');
+      jest
+        .mocked(launchImageLibrary)
+        .mockResolvedValueOnce({
+          assets: [
+            {
+              uri: 'file:///profile.jpg',
+              fileName: 'profile.jpg',
+              type: 'image/jpeg',
+              fileSize: 5142,
+            },
+          ],
+        });
+      await press('Add a profile photo (optional)');
+      expect(button('Remove photo')).toBeDefined();
+      await press('I accept the Terms & Conditions');
+      await press('Send registration code');
+      await typeIn('Verification code', '000321');
+      await press('Verify and register');
+      const form = requests('POST', '/api/register')[0].body as unknown as {
+        getParts(): Array<{
+          fieldName: string;
+          string?: string;
+          uri?: string;
+          type?: string;
+        }>;
+      };
+      const parts = Object.fromEntries(
+        form.getParts().map(p => [p.fieldName, p.string ?? p]),
+      );
+      expect(parts).toMatchObject({
+        terms: 'true',
+        fullName: 'Demo Person',
+        role: 'Investor',
+        profileImage: { type: 'image/jpeg', uri: 'file:///profile.jpg' },
+      });
+    } finally {
+      runtime.FormData = original;
+    }
+  });
+  test('a duplicate account from the registration service leaves the member able to correct the registration', async () => {
+    await fill('Researcher');
+    await press('I accept the Terms & Conditions');
+    await press('Send registration code');
+    routes['POST /api/register'] = () =>
+      response({ message: 'Username already exists.' }, 409);
+    await typeIn('Verification code', '001122');
+    await press('Verify and register');
+    expect(contents()).toContain('Username already exists.');
+    await press('Edit registration');
+    expect(field('Choose a username').props.value).toBe('demo_member');
+    expect(Keychain.setGenericPassword).not.toHaveBeenCalled();
+  });
+  test('editing a registration requires a new code and preserves entered details', async () => {
+    await fill('Socializer');
+    await press('I accept the Terms & Conditions');
+    await press('Send registration code');
+    await press('Edit registration');
+    expect(field('Your full name').props.value).toBe('Demo Person');
+    await typeIn('you@example.com', 'other@example.test');
+    await press('Send registration code');
+    expect(sent()[1].body.userQuery).toBe('other@example.test');
+    expect(requests('POST', '/api/register')).toHaveLength(0);
+  });
+  test('invalid fields and mismatched passwords cannot request registration codes', async () => {
+    await fill('Researcher');
+    await typeIn('Confirm password', 'Different1');
+    await press('I accept the Terms & Conditions');
+    await press('Send registration code');
+    expect(contents()).toContain('Passwords do not match.');
+    await typeIn('Choose a username', '!');
+    await press('Send registration code');
+    expect(contents()).toContain('for your username');
+    expect(sent()).toHaveLength(0);
+  });
+  test('recovery handles expired codes, resend and leading zeros before requesting a temporary password exactly once', async () => {
+    await atLogin();
+    await press('Forgot password?');
+    await typeIn('Email or username', ' Member ');
+    await press('Send recovery code');
+    expect(sent()[0].body).toEqual({
+      userQuery: 'Member',
+      type: 'old',
+      otpType: 'forget_password',
+    });
+    const reset = () => requests('POST', '/api/email-otp/password-mail');
+    const verify = 'Verify and reset password';
+    await typeIn('Verification code', '12');
+    await press(verify);
+    expect(requests('POST', '/api/email-otp/verify')).toHaveLength(0);
+    routes[otpVerify] = () => response({ message: 'OTP expired' }, 400);
+    await typeIn('Verification code', '123456');
+    await press(verify);
+    expect(contents()).toContain('OTP expired');
+    expect(reset()).toHaveLength(0);
+    await press('Resend code');
+    expect(sent()).toHaveLength(2);
+    expect(field('Verification code').props.value).toBe('');
+    routes[otpVerify] = ok;
+    await typeIn('Verification code', '000789');
+    const tap = button(verify).props.onPress;
+    await act(async () => {
+      tap();
+      tap();
+    });
+    expect(reset().map(call => call.body)).toEqual([{ userQuery: 'Member' }]);
+    expect(requests('POST', '/api/email-otp/verify')[1].body.otp).toBe(
+      '000789',
+    );
+    expect(contents()).toContain('Check your email for a temporary password');
+    expect(Keychain.setGenericPassword).not.toHaveBeenCalled();
+  });
+  test('failed temporary password delivery is never reported as a completed reset', async () => {
+    routes['POST /api/email-otp/password-mail'] = () =>
+      response({ status: 'error', message: 'Delivery failed' }, 500);
+    await atLogin();
+    await press('Forgot password?');
+    await typeIn('Email or username', 'test@example.test');
+    await press('Send recovery code');
+    await typeIn('Verification code', '123456');
+    await press('Verify and reset password');
+    expect(contents()).toContain('Delivery failed');
+    expect(button('Resend code')).toBeDefined();
+    await press('Back to login');
+    expect(field('Enter password').props.value).toBe('');
+  });
+});
+
+describe('Phase 4A account controls, privacy and support', () => {
+  const privacy = 'GET /api/settings/privacy/me';
+  const write = 'POST /api/settings/privacy';
+  const update = 'POST /api/update/';
+  const changes = () => requests('POST', '/api/update/');
+  const ok = () => response({ status: 'success' });
+  const contact = {
+    username: 'Tester',
+    phone: '9876543210',
+    email: 'tester@example.test',
+    countryCode: '+91',
+    fullName: 'Tester',
+    user_id: 'me',
+  };
+  async function openSettings(role: Role = 'Socializer') {
+    await start(role);
+    await press('Open menu');
+    await press('⚙Settings');
+  }
+  beforeEach(() => {
+    routes[privacy] = () => response({ success: false, data: {} });
+    routes['GET /api/userdetail'] = () => response({ user: contact });
+    routes['POST /api/email-otp/send'] = ok;
+    routes['POST /api/email-otp/verify'] = ok;
+    routes[update] = ok;
+  });
+  test.each(['Socializer', 'Researcher', 'Investor'] as Role[])(
+    '%s sees the web privacy sections, configured defaults and only permitted profile options',
+    async role => {
+      await openSettings(role);
+      expect(contents()).toContain('Personal information privacy');
+      expect(contents()).toContain('Professional information privacy');
+      expect(contents().includes('Investor information privacy')).toBe(
+        role === 'Investor',
+      );
+      expect(contents().includes('Entrepreneur / startup privacy')).toBe(
+        role === 'Researcher',
+      );
+      expect(contents().includes('Product and process privacy')).toBe(
+        role === 'Researcher',
+      );
+      expect(contents().includes('Researcher information privacy')).toBe(
+        role !== 'Socializer',
+      );
+      await press('Profile privacy');
+      expect(contents().includes('Blogs')).toBe(role !== 'Socializer');
+      expect(contents()).not.toContain('User Id');
+      expect(button('Username · Lock').props.accessibilityState.checked).toBe(
+        true,
+      );
+      expect(button('Saved · Lock').props.accessibilityState.checked).toBe(
+        true,
+      );
+      expect(button('Post · Public').props.accessibilityState.checked).toBe(
+        true,
+      );
+      expect(button('Save privacy').props.disabled).toBe(true);
+      expect(() => button('Request · Friends/Followers')).toThrow();
+    },
+  );
+  test('only one section is written and a concurrent edit to a different rule is retained on reopen', async () => {
+    let data = {
+      profile: { Post: 'Public', Blogs: 'Lock', Message: 'Public' },
+      personal: { Phone: 'Lock' },
+    };
+    routes[privacy] = () =>
+      response({
+        success: true,
+        data: { userId: 'private-account-id', ...data },
+      });
+    routes[write] = body => {
+      const saved = body.privacyData as unknown as {
+        profile: typeof data.profile;
+      };
+      data = { ...data, profile: saved.profile };
+      return response({ success: true });
+    };
+    await openSettings();
+    await press('Profile privacy');
+    await press('Post · Friends/Followers');
+    data.profile.Message = 'Lock';
+    await press('Save privacy');
+    expect(contents()).toContain('Privacy settings saved.');
+    const posted = requests('POST', '/api/settings/privacy')[0].body;
+    expect(Object.keys(posted)).toEqual(['privacyData']);
+    expect(Object.keys(posted.privacyData)).toEqual(['profile']);
+    expect(posted.privacyData).toMatchObject({
+      profile: { Post: 'Friends/Followers', Message: 'Lock', Blogs: 'Lock' },
+    });
+    expect(JSON.stringify(posted)).not.toContain('private-account-id');
+    await press('Go back');
+    await press('Open menu');
+    await press('⚙Settings');
+    await press('Profile privacy');
+    expect(
+      button('Post · Friends/Followers').props.accessibilityState.checked,
+    ).toBe(true);
+    expect(button('Message · Lock').props.accessibilityState.checked).toBe(
+      true,
+    );
+  });
+  test('same-rule conflict blocks overwriting an edit from another device', async () => {
+    await openSettings();
+    await press('Personal information privacy');
+    await press('Phone · Lock');
+    routes[privacy] = () =>
+      response({
+        success: true,
+        data: { personal: { Phone: 'Friends/Followers' } },
+      });
+    await press('Save privacy');
+    expect(contents()).toContain('changed on another device');
+    await press('Close settings editor');
+    await press('Personal information privacy');
+    expect(
+      button('Phone · Friends/Followers').props.accessibilityState.checked,
+    ).toBe(true);
+    expect(requests('POST', '/api/settings/privacy')).toHaveLength(0);
+  });
+  test('failed privacy save keeps the choice and works on retry', async () => {
+    routes[write] = () =>
+      response({ success: false, message: 'Save rejected' });
+    await openSettings();
+    await press('Personal information privacy');
+    await press('Phone · Lock');
+    await press('Save privacy');
+    expect(contents()).toContain('Save rejected');
+    expect(button('Phone · Lock').props.accessibilityState.checked).toBe(true);
+    routes[write] = () => response({ success: true });
+    await press('Save privacy');
+    expect(contents()).toContain('Privacy settings saved.');
+    expect(requests('POST', '/api/settings/privacy')).toHaveLength(2);
+  });
+  test('unrecognized privacy settings cannot silently replace saved data with defaults', async () => {
+    routes[privacy] = () =>
+      response({
+        success: true,
+        data: { personal: { Phone: 'unknown option' } },
+      });
+    await openSettings();
+    expect(button('Retry privacy settings')).toBeDefined();
+    expect(contents()).not.toContain('Personal information privacy');
+    routes[privacy] = () =>
+      response({ success: true, data: { personal: { Phone: 'Lock' } } });
+    await press('Retry privacy settings');
+    await press('Personal information privacy');
+    expect(button('Phone · Lock').props.accessibilityState.checked).toBe(true);
+  });
+  test('a wrong current password leaves the session active and password retries do not enter storage', async () => {
+    routes[update] = () =>
+      response(
+        { status: 'error', message: 'Current password is incorrect.' },
+        401,
+      );
+    await openSettings();
+    await press('Change password');
+    await typeIn('Current password', 'prior password');
+    await typeIn('New password', 'NextPassword321');
+    await typeIn('Confirm new password', 'Wrong');
+    await press('Save password');
+    expect(changes()).toHaveLength(0);
+    await typeIn('Confirm new password', 'NextPassword321');
+    await press('Save password');
+    expect(contents()).toContain('Current password is incorrect.');
+    expect(Keychain.resetGenericPassword).not.toHaveBeenCalled();
+    routes[update] = ok;
+    await typeIn('Current password', 'old example');
+    await press('Save password');
+    expect(changes()[1].body).toEqual({
+      type: 'password',
+      currentPassword: 'old example',
+      password: 'NextPassword321',
+      confirmPassword: 'NextPassword321',
+    });
+    expect(contents()).toContain('Password updated.');
+    expect(
+      JSON.stringify(jest.mocked(Keychain.setGenericPassword).mock.calls),
+    ).not.toContain('NextPassword321');
+    expect(AsyncStorage.setItem).not.toHaveBeenCalled();
+  });
+  test('phone update requires a current password and normalizes the number', async () => {
+    await openSettings();
+    expect(contents()).toContain('tester@example.test');
+    expect(contents()).toContain('+91 9876543210');
+    await press('Change phone number');
+    await typeIn('Phone number', '98765 12345');
+    await press('Save phone number');
+    expect(changes()).toHaveLength(0);
+    await typeIn('Current password', 'current test');
+    await press('Save phone number');
+    expect(changes()[0].body).toEqual({
+      type: 'phone',
+      phone: '9876512345',
+      countryCode: '+91',
+      currentPassword: 'current test',
+    });
+    expect(contents()).toContain('Phone number updated.');
+  });
+  test('an expired signed-in session during an account edit clears the session', async () => {
+    routes[update] = () => response({ message: 'Session expired' }, 401);
+    await openSettings();
+    await press('Change phone number');
+    await typeIn('Current password', 'current test');
+    await typeIn('Phone number', '9876543211');
+    await press('Save phone number');
+    expect(Keychain.resetGenericPassword).toHaveBeenCalled();
+    expect(contents()).toContain('Your session has expired.');
+  });
+  test('email change requires independent verified codes for both addresses and keeps failures retryable', async () => {
+    await openSettings();
+    await press('Change email');
+    await typeIn('New email', 'tester@example.test');
+    await press('Send code to current email');
+    expect(requests('POST', '/api/email-otp/send')).toHaveLength(0);
+    await typeIn('New email', 'Other@Example.test ');
+    await press('Send code to current email');
+    await typeIn('Verification code', '123456');
+    await press('Verify current email');
+    expect(field('New email').props.editable).toBe(false);
+    await press('Send code to new email');
+    expect(requests('POST', '/api/email-otp/send').map(c => c.body)).toEqual([
+      { type: 'old', otpType: 'email_change', userQuery: 'Tester' },
+      {
+        type: 'new',
+        otpType: 'email_change_new',
+        userQuery: 'other@example.test',
+      },
+    ]);
+    routes['POST /api/email-otp/verify'] = () =>
+      response({ status: 'error', message: 'Invalid OTP' }, 400);
+    await typeIn('Verification code', '654321');
+    await press('Verify and save email');
+    expect(changes()).toHaveLength(0);
+    routes['POST /api/email-otp/verify'] = ok;
+    await typeIn('Verification code', '654322');
+    await press('Verify and save email');
+    expect(changes().map(c => c.body)).toEqual([
+      { type: 'email', email: 'other@example.test' },
+    ]);
+    expect(contents()).toContain('Email address updated.');
+  });
+  test('support retains a failed draft, submits once per attempt and only clears on acknowledgement', async () => {
+    routes['POST /api/feedback'] = () =>
+      response({ message: 'Temporarily unavailable' }, 503);
+    await start();
+    await press('Open menu');
+    await press('?Help');
+    expect(button('Submit feedback').props.disabled).toBe(true);
+    await typeIn('How can we help?', '  Sample issue  ');
+    await press('Submit feedback');
+    expect(contents()).toContain('Temporarily unavailable');
+    expect(field('How can we help?').props.value).toBe('  Sample issue  ');
+    routes['POST /api/feedback'] = ok;
+    const retry = button('Retry feedback').props.onPress;
+    await act(async () => {
+      retry();
+      retry();
+    });
+    expect(requests('POST', '/api/feedback').map(c => c.body)).toEqual([
+      { message: 'Sample issue' },
+      { message: 'Sample issue' },
+    ]);
+    expect(contents()).toContain('Your feedback was received.');
+    expect(field('How can we help?').props.value).toBe('');
+  });
+  test('all signed-in support links route to public web pages', async () => {
+    const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+    await start();
+    await press('Open menu');
+    await press('?Help');
+    for (const name of [
+      'User guide',
+      'Terms & Conditions',
+      'Privacy policy',
+      'Platform rules',
+      'Cookies',
+      'About us',
+    ])
+      await press(name);
+    expect(open.mock.calls.map(([url]) => url)).toEqual(
+      [
+        'userGuide',
+        'termsAndConditions',
+        'privacyPolicy',
+        'platformRules',
+        'cookiePolicy',
+        'aboutUs',
+      ].map(page => 'https://thinkersocial.com/assets/' + page + '.html'),
+    );
+  });
+});

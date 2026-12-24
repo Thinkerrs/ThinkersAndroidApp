@@ -163,7 +163,7 @@ export async function addPostComment(token: string, userId: string, postId: stri
 }
 
 export async function getUserDetail(token: string, userId: string, currentUserId = userId) {
-  return authenticatedRequest<{status?: string; user?: RemotePost & {user_id?: string; fullName?: string; username?: string; user_role?: string; country?: string}; profile?: Record<string, unknown>}>(`/api/userdetail?user_id=${encodeURIComponent(userId)}&current_user_id=${encodeURIComponent(currentUserId)}`, token);
+  return authenticatedRequest<{status?: string; user?: RemotePost & {user_id?: string; fullName?: string; username?: string; user_role?: string; country?: string; email?: string; phone?: string; countryCode?: string}; profile?: Record<string, unknown>}>(`/api/userdetail?user_id=${encodeURIComponent(userId)}&current_user_id=${encodeURIComponent(currentUserId)}`, token);
 }
 
 export async function toggleSalute(token: string, userId: string, postId: string, action: 'salute' | 'hate' = 'salute') {
@@ -275,7 +275,13 @@ export async function getStats(token: string, userId: string) {
 }
 
 export async function getPrivacy(token: string, userId: string) {
-  return authenticatedRequest<{status: string; settings?: Record<string, unknown>}>(`/api/settings/privacy/${encodeURIComponent(userId)}`, token);
+  const result = await authenticatedRequest<{success: boolean; data?: Record<string, unknown>; message?: string}>(`/api/settings/privacy/${encodeURIComponent(userId)}`, token);
+  // The service returns success=false and an empty object for a new account.
+  if (!result?.data || typeof result.data !== 'object' || Array.isArray(result.data) ||
+    (result.success !== true && !(result.success === false && !result.message && !Object.keys(result.data).length))) {
+    throw new Error('Privacy settings are unavailable.');
+  }
+  return result.data;
 }
 
 export async function getMessages(token: string, userId: string, otherUserId: string, page = 1) {
