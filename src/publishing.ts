@@ -7,7 +7,7 @@ import {
 } from '@react-native-documents/picker';
 import { Platform } from 'react-native';
 import { apiRequest, appConfig, ApiError, withSession } from './config';
-import type { Publication, Published } from './api';
+import type { Message, Publication, Published } from './api';
 
 export const kinds = [
   'Text',
@@ -234,22 +234,80 @@ export function uploadPost(
   signal: AbortSignal,
   progress: (value: Progress) => void,
 ) {
-  return withSession<Published>(
+  return uploadForm<Published>(
+    token,
+    '/api/post',
+    { ...data, contentType: contentTypes[file.kind] },
+    'media',
+    file,
+    signal,
+    progress,
+    result => result.status === 'success',
+  );
+}
+
+export async function chooseMessageFile() {
+  const limits = await getLimits();
+  try {
+    const [file] = await pick({
+      type: Object.values(pickerTypes).flat(),
+      allowMultiSelection: false,
+    });
+    if (file) return validateAttachment(file, 'Blog', limits);
+  } catch (error) {
+    if (isErrorWithCode(error) && error.code === errorCodes.OPERATION_CANCELED)
+      return;
+    throw error;
+  }
+}
+export function uploadMessage(
+  token: string,
+  sender: string,
+  receiver: string,
+  file: Attachment,
+  signal: AbortSignal,
+  progress: (value: Progress) => void,
+) {
+  return uploadForm<Message & { success: boolean; message?: string }>(
+    token,
+    '/uploads',
+    { sender, receiver },
+    'file',
+    file,
+    signal,
+    progress,
+    result =>
+      result.success === true &&
+      result.sender === sender &&
+      result.receiver === receiver &&
+      !!result.fileUrl,
+  );
+}
+function uploadForm<T extends { message?: string }>(
+  token: string,
+  path: string,
+  data: Record<string, string>,
+  field: string,
+  file: Attachment,
+  signal: AbortSignal,
+  progress: (value: Progress) => void,
+  confirmed: (result: T) => boolean,
+) {
+  return withSession<T>(
     token,
     () =>
-      new Promise<Published>((resolve, reject) => {
+      new Promise<T>((resolve, reject) => {
         const body = new FormData();
         for (const [key, value] of Object.entries(data))
           body.append(key, value);
-        body.append('contentType', contentTypes[file.kind]);
-        body.append('media', {
+        body.append(field, {
           uri: file.uri,
           name: file.name,
           type: file.type,
         } as unknown as Blob);
         const xhr = new XMLHttpRequest();
         let finished = false;
-        const finish = (result: Published | Error) => {
+        const finish = (result: T | Error) => {
           if (finished) return;
           finished = true;
           signal.removeEventListener('abort', cancel);
@@ -264,7 +322,7 @@ export function uploadPost(
           finish(new Cancelled('Upload cancelled.'));
           return;
         }
-        xhr.open('POST', appConfig.apiBaseUrl + '/api/post');
+        xhr.open('POST', appConfig.apiBaseUrl + path);
         xhr.setRequestHeader('Accept', 'application/json');
         xhr.setRequestHeader('Authorization', 'Bearer ' + token);
         xhr.timeout = 30 * 60 * 1000;
@@ -280,7 +338,7 @@ export function uploadPost(
         };
         xhr.onload = () => {
           if (finished) return;
-          let result: Published | undefined;
+          let result: T | undefined;
           try {
             result = JSON.parse(xhr.responseText);
           } catch {
@@ -296,11 +354,13 @@ export function uploadPost(
                 xhr.status,
               ),
             );
-          } else if (result?.status !== 'success') {
+          } else if (!result || !confirmed(result)) {
             finish(
               new Error(
                 result?.message ||
-                  'Publication was not confirmed. Check Home before retrying.',
+                  (field === 'file'
+                    ? 'Check the conversation before retrying.'
+                    : 'Publication was not confirmed. Check Home before retrying.'),
               ),
             );
           } else finish(result);
@@ -312,7 +372,13 @@ export function uploadPost(
             ),
           );
         xhr.ontimeout = () =>
-          finish(new Error('Upload timed out. Check Home before retrying.'));
+          finish(
+            new Error(
+              field === 'file'
+                ? 'Upload timed out. Check the conversation before retrying.'
+                : 'Upload timed out. Check Home before retrying.',
+            ),
+          );
         xhr.onabort = () => finish(new Cancelled('Upload cancelled.'));
         signal.addEventListener('abort', cancel);
         try {

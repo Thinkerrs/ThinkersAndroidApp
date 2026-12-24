@@ -40,6 +40,7 @@ export type RemotePost = {
 };
 
 export type Notification = {
+  post_id?: string; type?: string; category?: string;
   _id?: string;
   title?: string;
   message?: string;
@@ -53,7 +54,10 @@ export type Message = {
   _id?: string;
   sender: string;
   receiver: string;
-  text: string;
+  text?: string;
+  fileUrl?: string;
+  fileName?: string;
+  type?: string;
   timestamp?: string;
   isRead?: boolean;
 };
@@ -107,8 +111,8 @@ export async function searchUsers(token: string, query: string, role = 'all', pa
   return {pagination: result.pagination, users: result.users.map(user => ({...user, profilePicture: user.profilePicture || user.profileImage}))};
 }
 
-export async function getNotifications(token: string, userId: string, page = 1) {
-  return authenticatedRequest<{data: Notification[]; count: number; pagination?: PageInfo}>(`/api/notifications?user_id=${encodeURIComponent(userId)}&page=${page}&limit=20`, token);
+export async function getNotifications(token: string, userId: string, page = 1, limit = 20) {
+  return authenticatedRequest<{data: Notification[]; count: number; pagination?: PageInfo}>(`/api/notifications?user_id=${encodeURIComponent(userId)}&page=${page}&limit=${limit}`, token);
 }
 
 export async function getProfileTab(token: string, userId: string, tab: string) {
@@ -288,8 +292,10 @@ export async function getMessages(token: string, userId: string, otherUserId: st
   return authenticatedRequest<{messages: Message[]; pagination?: PageInfo}>(`/api/user/messages?user1=${encodeURIComponent(userId)}&user2=${encodeURIComponent(otherUserId)}&page=${page}&limit=50`, token);
 }
 
+export type Contact = {id: string; username?: string; fullName?: string; profilePicture?: string | null; role?: string; user_role?:string; isOnline?: boolean; unreadCount?: number};
+
 export async function getMessageContacts(token: string, page = 1) {
-  return authenticatedRequest<{pagination?: PageInfo; contacts: Array<{id: string; username: string; fullName: string; profilePicture?: string | null; role?: string; user_role?:string; isOnline: boolean; unreadCount: number}>}>(`/api/user/message-contacts?page=${page}&limit=20`, token);
+  return authenticatedRequest<{pagination?: PageInfo; contacts: Contact[]}>(`/api/user/message-contacts?page=${page}&limit=20`, token);
 }
 
 export async function sendMessage(token: string, sender: string, receiver: string, text: string) {
@@ -326,4 +332,32 @@ export async function uploadProfileAsset(token: string, asset: {uri: string; nam
     body,
     headers: {},
   });
+}
+
+export async function unreadMessages(token: string, receiver: string) {
+  const result = await authenticatedRequest<{status: string; unreadCounts: Record<string, number>}>(
+    '/api/user/messages/unread-counts?receiver=' + encodeURIComponent(receiver), token,
+  );
+  if (result?.status !== 'success' || !result.unreadCounts || typeof result.unreadCounts !== 'object') throw Error('Unread counts unavailable.');
+  return Object.fromEntries(Object.entries(result.unreadCounts).filter(([, n]) => Number.isSafeInteger(n) && n > 0));
+}
+
+export async function markMessagesRead(token: string, receiver: string, sender: string) {
+  const result = await authenticatedRequest<{status: string}>('/api/user/messages/read', token, {
+    method: 'PATCH', body: JSON.stringify({sender, receiver}),
+  });
+  if (result?.status !== 'success') throw Error('The conversation is still unread.');
+}
+
+export async function markAlertRead(token: string, userId: string, id: string) {
+  const result = await authenticatedRequest<{status: string}>('/api/notifications/read', token, {
+    method: 'PATCH', body: JSON.stringify({notification_id: id, user_id: userId}),
+  });
+  if (result?.status !== 'success') throw Error('Could not mark notification as read.');
+}
+
+export async function notificationPost(token: string, id: string) {
+  const result = await authenticatedRequest<{data: RemotePost}>('/api/post/single?post_id=' + encodeURIComponent(id), token);
+  if (!result?.data || (result.data._id || result.data.post_id) !== id) throw Error('Post unavailable.');
+  return result.data;
 }

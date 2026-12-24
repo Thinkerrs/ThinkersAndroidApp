@@ -1,3 +1,4 @@
+import { connectThinkerSocket } from '../src/socket';
 import { pick } from '@react-native-documents/picker';
 import { checkedFile } from '../src/profileAssets';
 import { validateFields } from '../src/profileSchema';
@@ -67,7 +68,7 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
   removeItem: jest.fn(),
 }));
 jest.mock('../src/socket', () => ({
-  connectThinkerSocket: () => ({ on: jest.fn(), disconnect: jest.fn() }),
+  connectThinkerSocket: jest.fn(() => ({ on: jest.fn(), disconnect: jest.fn() })),
 }));
 
 jest.mock('react-native-keychain', () => ({
@@ -4974,4 +4975,452 @@ describe('Phase 4A account controls, privacy and support', () => {
       ].map(page => 'https://thinkersocial.com/assets/' + page + '.html'),
     );
   });
+});
+
+describe('Phase 4B messaging', () => {
+  function online() {
+    const handlers = new Map<string, Set<(...args: any[]) => void>>();
+    function fire(event: string, ...args: any[]) {
+      for (const handler of [...(handlers.get(event) || [])]) handler(...args);
+    }
+    const socket = {
+      connected: true,
+      connect: jest.fn(() => {
+        socket.connected = true;
+        fire('connect');
+      }),
+      disconnect: jest.fn(() => {
+        socket.connected = false;
+        fire('disconnect');
+      }),
+      on: (event: string, callback: (...args: any[]) => void) => {
+        if (!handlers.has(event)) handlers.set(event, new Set());
+        handlers.get(event)!.add(callback);
+      },
+      off: (event: string, callback: (...args: any[]) => void) =>
+        handlers.get(event)?.delete(callback),
+      emit: jest.fn((_event: string, ..._args: any[]) => {}),
+    };
+    jest
+      .mocked(connectThinkerSocket)
+      .mockReturnValueOnce(
+        socket as unknown as ReturnType<typeof connectThinkerSocket>,
+      );
+    return { socket, fire };
+  }
+  const incoming = {
+    _id: 'm1',
+    sender: 'a',
+    receiver: 'me',
+    text: 'New arrival',
+    isRead: false,
+  };
+  beforeEach(() => {
+    routes['GET /api/user/messages/unread-counts'] = () =>
+      response({ status: 'success', unreadCounts: {} });
+    routes['PATCH /api/user/messages/read'] = () =>
+      response({ status: 'success' });
+  });
+  test('typing, online and offline presence, active receipts and unread peers stay separate', async () => {
+    const { fire, socket } = online();
+    await openChat();
+    await act(async () => {
+      fire('onlineUsers', [{ id: 'a' }]);
+    });
+    expect(contents()).toContain('To Alex · Online');
+    await act(async () => {
+      fire('presenceChanged', { userId: 'a', isOnline: false });
+      fire('userTyping', { userId: 'b', receiverId: 'me', isTyping: true });
+    });
+    expect(contents()).not.toContain(' · Online');
+    expect(contents()).not.toContain('typing…');
+    await act(async () => {
+      fire('userTyping', { userId: 'a', receiverId: 'me', isTyping: true });
+    });
+    expect(contents()).toContain('typing…');
+    await typeIn('Write a message', 'Mine');
+    expect(socket.emit).toHaveBeenCalledWith('typing', {
+      receiverId: 'a',
+      isTyping: true,
+    });
+    await act(async () => {
+      fire('newMessage', incoming);
+      fire('newMessage', incoming);
+      fire('newMessage', { ...incoming, receiver: 'other', _id: 'drop' });
+    });
+    expect(contents().split('New arrival')).toHaveLength(2);
+    expect(
+      requests('PATCH', '/api/user/messages/read').map(c => c.body),
+    ).toEqual([{ sender: 'a', receiver: 'me' }]);
+    routes['GET /api/user/messages/unread-counts'] = () =>
+      response({ status: 'success', unreadCounts: { b: 1 } });
+    await act(async () =>
+      fire('newMessage', {
+        ...incoming,
+        _id: 'b1',
+        sender: 'b',
+        text: 'Hidden until opened',
+      }),
+    );
+    expect(contents()).toContain('1 unread');
+    expect(contents()).not.toContain('Hidden until opened');
+    await press('New message · Open chat');
+    expect(contents()).toContain('To Blair');
+    expect(
+      requests('PATCH', '/api/user/messages/read').slice(-1)[0]?.body,
+    ).toEqual({ sender: 'b', receiver: 'me' });
+  });
+  test('saved echo and acknowledgement render once without an extra REST send', async () => {
+    const { socket, fire } = online();
+    socket.emit.mockImplementation((name, data, ack) => {
+      if (name !== 'sendMessage') return;
+      const message = { ...data, _id: 'live', isRead: false };
+      fire('newMessage', message);
+      ack({ status: 'success', message });
+    });
+    await openChat();
+    await typeIn('Write a message', 'One reply');
+    await press('Send to Alex');
+    expect(contents().split('One reply')).toHaveLength(2);
+    expect(draft().props.value).toBe('');
+    expect(sends()).toHaveLength(0);
+    expect(socket.emit).toHaveBeenCalledWith('typing', {
+      receiverId: 'a',
+      isTyping: false,
+    });
+  });
+  test('recipient privacy refusal keeps the draft and never bypasses socket denial', async () => {
+    const { socket } = online();
+    socket.emit.mockImplementation((name, data, ack) => {
+      if (name === 'sendMessage')
+        ack({
+          status: 'error',
+          message: 'Messaging is locked by the recipient.',
+        });
+    });
+    await openChat();
+    await typeIn('Write a message', 'Do not forward');
+    await press('Send to Alex');
+    expect(contents()).toContain('Messaging is locked');
+    expect(draft().props.value).toBe('Do not forward');
+    expect(sends()).toHaveLength(0);
+  });
+  test('resume refreshes the active chat, receipt state and preserves unsent text', async () => {
+    const spy = jest.spyOn(AppState, 'addEventListener');
+    const { socket, fire } = online();
+    await openChat();
+    await typeIn('Write a message', 'My draft');
+    async function change(state: 'active' | 'background') {
+      await act(async () => {
+        spy.mock.calls
+          .filter(([event]) => event === 'change')
+          .forEach(([, fn]) => (fn as (arg: string) => void)(state));
+      });
+    }
+    await change('background');
+    expect(socket.disconnect).toHaveBeenCalled();
+    await act(async () => fire('newMessage', incoming));
+    expect(contents()).not.toContain(incoming.text);
+    routes['GET /api/user/messages'] = () =>
+      response({
+        messages: [
+          incoming,
+          {
+            _id: 'seen',
+            sender: 'me',
+            receiver: 'a',
+            isRead: true,
+            text: 'Seen on web',
+          },
+        ],
+      });
+    await change('active');
+    expect(socket.connect).toHaveBeenCalled();
+    expect(contents().split(incoming.text)).toHaveLength(2);
+    expect(contents()).toContain('Seen on webRead');
+    expect(draft().props.value).toBe('My draft');
+  });
+  test('a foreground activity event updates the badge and opens the refreshed list', async () => {
+    const { fire } = online();
+    routes['GET /api/notifications'] = () => response({ data: [] });
+    await start();
+    routes['GET /api/notifications'] = () =>
+      response({
+        data: [
+          {
+            _id: 'notification1',
+            title: 'Followed you',
+            actor_id: 'a',
+            isRead: false,
+          },
+        ],
+      });
+    await act(async () => fire('newNotification'));
+    expect(contents()).toContain('New activity · View alerts');
+    expect(
+      tree.root.findAll(
+        n => n.props.accessibilityLabel === '1 unread notification',
+      ).length,
+    ).toBeGreaterThan(0);
+    await press('New activity · View alerts');
+    expect(contents()).toContain('Followed you');
+    routes['GET /api/notifications'] = () =>
+      response({
+        data: [
+          { _id: 'notification2', title: 'Another follow', isRead: false },
+        ],
+      });
+    await act(async () => fire('newNotification'));
+    expect(contents()).toContain('Another follow');
+    expect(contents()).not.toContain('New activity · View alerts');
+  });
+  test('contact reordering cannot redirect a draft during reconnection', async () => {
+    const { fire } = online();
+    await openChat();
+    await typeIn('Write a message', 'Alex only');
+    routes['GET /api/user/message-contacts'] = () =>
+      response({ contacts: [contacts[1]] });
+    await act(async () => {
+      fire('disconnect');
+      fire('connect');
+    });
+    expect(contents()).toContain('To Alex');
+    expect(draft().props.value).toBe('Alex only');
+  });
+  test('a server event arriving during history loading survives the earlier response', async () => {
+    const { fire } = online();
+    const pending = delayed();
+    routes['GET /api/user/messages'] = () => pending.promise;
+    await openChat();
+    await act(async () => fire('newMessage', incoming));
+    await act(async () => {
+      pending.resolve(response({ messages: [] }));
+    });
+    expect(contents()).toContain(incoming.text);
+  });
+  test('a failed receipt retries without dropping or resending content', async () => {
+    const { fire } = online();
+    routes['PATCH /api/user/messages/read'] = () => response({}, 503);
+    await openChat();
+    await act(async () => fire('newMessage', incoming));
+    routes['PATCH /api/user/messages/read'] = () =>
+      response({ status: 'success' });
+    await press('Retry marking as read');
+    expect(contents()).not.toContain('Retry marking as read');
+    expect(contents()).toContain(incoming.text);
+    expect(sends()).toHaveLength(0);
+  });
+  test.each([
+    ['Bold', '**'],
+    ['Italic', '*'],
+    ['Underline', '__'],
+  ])('composes and renders web %s markers with emoji', async (name, mark) => {
+    await openChat();
+    await typeIn('Write a message', 'Hello');
+    await press(name);
+    await press('Emoji');
+    await press('👍');
+    await press('Send to Alex');
+    expect(sends()[0].body.text).toEqual(mark + 'Hello' + mark + '👍');
+    expect(contents()).toContain('Hello👍');
+    expect(contents()).not.toContain(mark + 'Hello');
+  });
+});
+
+describe('Phase 4B profile destinations and activity', () => {
+  test('a member outside the contact page becomes the exact recipient', async () => {
+    routes['GET /api/post'] = () =>
+      response({ posts: [{ ...post, user_id: 'third', fullName: 'Casey' }] });
+    routes['GET /api/userdetail'] = (_, path) =>
+      response({
+        user: path.includes('user_id=third')
+          ? { fullName: 'Casey', role: 'Investor' }
+          : overview,
+      });
+    routes['GET /api/follow/isFollowing'] = () =>
+      response({ isFollowing: false });
+    await start();
+    await press('View profile of Casey');
+    await press('Message');
+    expect(contents()).toContain('To Casey');
+    await typeIn('Write a message', 'Hi Casey');
+    await press('Send to Casey');
+    expect(sends()[0].body.receiver).toBe('third');
+  });
+  test('profile sharing is explicit, scoped to one chat and reversible before sending', async () => {
+    await start();
+    await press('Profile');
+    await press('Spread profile');
+    await press('By message');
+    await press('Send to Blair');
+    expect(contents()).toContain('Shared profile');
+    expect(sends()).toHaveLength(0);
+    await press('Chat with Alex');
+    expect(contents()).not.toContain('Shared profile');
+    await press('Chat with Blair');
+    await press('Remove profile');
+    expect(button('Send to Blair').props.disabled).toBe(true);
+  });
+  test('sends only the profile link and caption then displays a friendly internal link', async () => {
+    await start();
+    await press('Profile');
+    await press('Spread profile');
+    await press('By message');
+    await press('Send to Blair');
+    await typeIn('Write a message', 'My page');
+    await press('Send to Blair');
+    expect(sends()[0].body).toEqual({
+      receiver: 'b',
+      sender: 'me',
+      text: 'My page\nhttps://thinkersocial.com/home?menu=profile&profileId=me',
+    });
+    expect(contents()).toContain('View shared profile');
+    expect(contents()).not.toContain('profileId=');
+    const link = tree.root.find(
+      n => n.props.accessibilityLabel === 'View shared profile',
+    );
+    await act(async () => {
+      link.props.onPress();
+    });
+    expect(contents()).toContain('Your profile');
+  });
+  test('spreading to a post honors the selected audience and carries no profile fields', async () => {
+    routes['POST /api/post'] = () => response({ status: 'success' });
+    await start();
+    await press('Profile');
+    await press('Spread profile');
+    await press('As a post');
+    await press('Only me');
+    expect(requests('POST', '/api/post')).toHaveLength(0);
+    await press('Publish profile post');
+    expect(requests('POST', '/api/post')[0].body).toEqual({
+      user_id: 'me',
+      visibility: 'Lock',
+      title: '',
+      type: 'Post',
+      content: 'https://thinkersocial.com/home?menu=profile&profileId=me',
+    });
+    expect(contents()).toContain('Profile shared in a post.');
+  });
+  test('an unread post alert retries a failed read then opens the matching post', async () => {
+    const item = {
+      _id: 'alert1',
+      actor_id: 'a',
+      post_id: 'first',
+      title: 'Comment',
+      actorDetail: { fullName: 'Alex' },
+      isRead: false,
+    };
+    let read = false;
+    routes['GET /api/notifications'] = () =>
+      response({ data: [{ ...item, isRead: read }] });
+    routes['PATCH /api/notifications/read'] = () => response({}, 503);
+    routes['GET /api/post/single'] = () =>
+      response({
+        status: 'success',
+        data: { ...post, content: 'The destination' },
+      });
+    await start();
+    await press('Notifications');
+    await press('Open post from Alex');
+    expect(contents()).toContain('Tap the notification to retry');
+    expect(requests('GET', '/api/post/single')).toHaveLength(0);
+    routes['PATCH /api/notifications/read'] = () => {
+      read = true;
+      return response({ status: 'success' });
+    };
+    await press('Open post from Alex');
+    expect(requests('PATCH', '/api/notifications/read')[1].body).toEqual({
+      user_id: 'me',
+      notification_id: 'alert1',
+    });
+    expect(requests('GET', '/api/post/single?post_id=first')).toHaveLength(1);
+    expect(contents()).toContain('The destination');
+    await press('Go back');
+    await press('Open post from Alex');
+    expect(requests('PATCH', '/api/notifications/read')).toHaveLength(2);
+  });
+  test('a mismatched post response does not reveal a different post', async () => {
+    routes['GET /api/notifications'] = () =>
+      response({
+        data: [
+          { _id: 'alert1', post_id: 'other', isRead: true, title: 'Private' },
+        ],
+      });
+    routes['GET /api/post/single'] = () =>
+      response({ status: 'success', data: { ...post, content: 'Wrong post' } });
+    await start();
+    await press('Notifications');
+    await press('Open post from Thinkers');
+    expect(requests('GET', '/api/post/single?post_id=other')).toHaveLength(1);
+    expect(contents()).not.toContain('Wrong post');
+  });
+});
+describe('Phase 4B message files', () => {
+  const NativeXHR = globalThis.XMLHttpRequest;
+  const formRuntime = globalThis as typeof globalThis & {
+    FormData: typeof FormData;
+  };
+  const initialForm = formRuntime.FormData;
+  beforeEach(() => {
+    formRuntime.FormData = jest.requireActual(
+      'react-native/Libraries/Network/FormData',
+    ).default;
+    globalThis.XMLHttpRequest =
+      UploadRequest as unknown as typeof XMLHttpRequest;
+    UploadRequest.all = [];
+    routes['GET /api/config/public'] = () => response(limits);
+    jest.mocked(AsyncStorage.setItem).mockResolvedValue(undefined);
+  });
+  afterEach(() => {
+    globalThis.XMLHttpRequest = NativeXHR;
+    formRuntime.FormData = initialForm;
+  });
+  test('sends one file to the selected user and keeps the text draft', async () => {
+    await openChat();
+    await press('Chat with Blair');
+    await typeIn('Write a message', 'My note');
+    chooseSample('guide.pdf', 'application/pdf');
+    await press('Attach file');
+    expect(contents()).toContain('guide.pdf');
+    await press('Send to Blair');
+    const [xhr] = UploadRequest.all;
+    expect(xhr.path).toBe(appConfig.apiBaseUrl + '/uploads');
+    expect(xhr.headers.Authorization).toBe('Bearer ' + owner.token);
+    const body = xhr.body as unknown as {
+      getParts(): Array<{ fieldName: string; string?: string }>;
+    };
+    const fields = Object.fromEntries(
+      body.getParts().map(part => [part.fieldName, part.string || 'binary']),
+    );
+    expect(fields).toEqual({ sender: 'me', receiver: 'b', file: 'binary' });
+    await act(async () => {
+      xhr.respond(200, {
+        success: true,
+        sender: 'me',
+        receiver: 'b',
+        fileUrl: '/uploads/guide.pdf',
+        type: 'application/pdf',
+        fileName: 'guide.pdf',
+        _id: 'f1',
+      });
+    });
+    expect(draft().props.value).toBe('My note');
+    expect(contents()).not.toContain('Remove file');
+    expect(sends()).toHaveLength(0);
+  });
+  test.each([
+    ['bad.exe', 'application/octet-stream', 12, 'format is unavailable'],
+    ['big.jpg', 'image/jpeg', 104857601, 'up to'],
+    ['invalid.pdf', 'image/jpeg', 500, 'do not match'],
+  ] as const)(
+    'blocks invalid chat attachment %s',
+    async (name, mime, size, error) => {
+      await openChat();
+      chooseSample(name, mime, size);
+      await press('Attach file');
+      expect(contents()).toContain(error);
+      expect(UploadRequest.all).toHaveLength(0);
+    },
+  );
 });

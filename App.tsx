@@ -1,3 +1,14 @@
+import type { Socket } from 'socket.io-client';
+import { Contact, Notification, notificationPost } from './src/api';
+import {
+  InboxProvider,
+  useInboxState,
+  Badge,
+  ForegroundNotice,
+} from './src/LiveInbox';
+import { ChatTools, Formatted } from './src/ChatTools';
+import { sharedProfile } from './src/chatModel';
+import { ProfileActions } from './src/ProfileActions';
 import React, { useCallback, useEffect, useState, useRef } from 'react';
 import {
   Alert,
@@ -151,7 +162,8 @@ const menuItems: Array<{ screen: Screen; label: string; icon: string }> = [
 ];
 
 function AppContent() {
-  const { account, retry, signOut, signedIn, checkFailed } = useAccount();
+  const { connection, account, retry, signOut, signedIn, checkFailed } =
+    useAccount();
 
   if (account.kind === 'pending') return <LoadingScreen />;
   if (account.kind === 'blocked') {
@@ -193,6 +205,7 @@ function AppContent() {
     return <AuthScreen expired={account.expired} onComplete={signedIn} />;
   return (
     <SignedIn
+      socket={connection}
       key={account.session.userId}
       session={account.session}
       signOut={signOut}
@@ -240,11 +253,13 @@ function useSelf() {
   return value;
 }
 function SignedIn({
+  socket,
   session,
   signOut,
   checkFailed,
   retry,
 }: {
+  socket?: Socket;
   session: Session;
   signOut: () => void;
   checkFailed: boolean;
@@ -257,68 +272,81 @@ function SignedIn({
   const { picture } = identity;
   const [feedVersion, setFeedVersion] = useState(0);
   return (
-    <Identity.Provider value={identity}>
-      <SafeAreaView style={styles.safeArea}>
-        <View style={styles.appRoot}>
-          <Header
-            role={session.role}
-            onBack={canGoBack ? back : undefined}
-            onMenu={() => setDrawerOpen(true)}
-            onSearch={() => navigate('search')}
-            onNotifications={() => navigate('notifications')}
-          />
-          {checkFailed && (
-            <Pressable
-              accessibilityRole="button"
-              onPress={retry}
-              style={styles.infoBox}
-            >
-              <Text style={styles.infoText}>
-                Session check unavailable. Tap to retry.
-              </Text>
-            </Pressable>
-          )}
-          <View style={styles.content}>
-            <PostSession>
-              <RouteProvider key={current.id} value={current}>
-                <MainScreen
-                  screen={screen}
-                  role={session.role}
-                  username={session.username}
-                  session={{ ...session, profilePicture: picture }}
-                  profileUserId={userId}
-                  profilePostsUserId={userId}
-                  profileCollection={section}
-                  feedVersion={feedVersion}
-                  onPublish={() => setFeedVersion(n => n + 1)}
-                  onDone={pop}
-                  onNavigate={navigate}
-                  onOpenProfile={id =>
-                    navigate('profile', id === session.userId ? undefined : id)
-                  }
-                  onOpenProfilePosts={id => navigate('profilePosts', id)}
-                  onOpenProfileCollection={(id, label) =>
-                    navigate('profileCollection', id, label)
-                  }
-                />
-              </RouteProvider>
-            </PostSession>
-          </View>
-          <BottomNav screen={screen} onNavigate={navigate} />
-          {drawerOpen && (
-            <Drawer
-              onSelf={() => navigate('profile')}
+    <InboxProvider
+      token={session.token}
+      userId={session.userId}
+      screen={screen}
+      go={navigate}
+      socket={socket}
+    >
+      <Identity.Provider value={identity}>
+        <SafeAreaView style={styles.safeArea}>
+          <View style={styles.appRoot}>
+            <Header
               role={session.role}
-              profilePicture={picture}
-              selected={screen}
-              onClose={() => setDrawerOpen(false)}
-              onNavigate={navigate}
-              onLogout={signOut}
+              onBack={canGoBack ? back : undefined}
+              onMenu={() => setDrawerOpen(true)}
+              onSearch={() => navigate('search')}
+              onNotifications={() => navigate('notifications')}
             />
-          )}
-        </View>
-      </SafeAreaView>
-    </Identity.Provider>
+            <ForegroundNotice />
+            {checkFailed && (
+              <Pressable
+                accessibilityRole="button"
+                onPress={retry}
+                style={styles.infoBox}
+              >
+                <Text style={styles.infoText}>
+                  Session check unavailable. Tap to retry.
+                </Text>
+              </Pressable>
+            )}
+            <View style={styles.content}>
+              <PostSession>
+                <RouteProvider key={current.id} value={current}>
+                  <MainScreen
+                    screen={screen}
+                    role={session.role}
+                    username={session.username}
+                    session={{ ...session, profilePicture: picture }}
+                    contact={current.contact}
+                    profileUserId={userId}
+                    profilePostsUserId={userId}
+                    profileCollection={section}
+                    feedVersion={feedVersion}
+                    onPublish={() => setFeedVersion(n => n + 1)}
+                    onDone={pop}
+                    onNavigate={navigate}
+                    onOpenProfile={id =>
+                      navigate(
+                        'profile',
+                        id === session.userId ? undefined : id,
+                      )
+                    }
+                    onOpenProfilePosts={id => navigate('profilePosts', id)}
+                    onOpenProfileCollection={(id, label) =>
+                      navigate('profileCollection', id, label)
+                    }
+                  />
+                </RouteProvider>
+              </PostSession>
+            </View>
+            <BottomNav screen={screen} onNavigate={navigate} />
+            {drawerOpen && (
+              <Drawer
+                onSelf={() => navigate('profile')}
+                role={session.role}
+                profilePicture={picture}
+                selected={screen}
+                onClose={() => setDrawerOpen(false)}
+                onNavigate={navigate}
+                onLogout={signOut}
+              />
+            )}
+          </View>
+        </SafeAreaView>
+      </Identity.Provider>
+    </InboxProvider>
   );
 }
 
@@ -612,6 +640,7 @@ function Header({
           accessibilityLabel="Notifications"
         >
           <Text style={styles.headerIcon}>♧</Text>
+          <Badge />
         </Pressable>
       </View>
     </View>
@@ -619,6 +648,7 @@ function Header({
 }
 
 function MainScreen({
+  contact,
   feedVersion,
   onPublish,
   onDone,
@@ -634,6 +664,7 @@ function MainScreen({
   onOpenProfilePosts,
   onOpenProfileCollection,
 }: {
+  contact?: Contact;
   feedVersion: number;
   onPublish: () => void;
   onDone: () => void;
@@ -667,9 +698,28 @@ function MainScreen({
           userId={session.userId}
         />
       );
+    case 'post':
+      return (
+        <PostListScreen
+          token={session.token}
+          userId={session.userId}
+          onOpenProfile={onOpenProfile}
+          title="Post"
+          listKey={'post/' + profileUserId}
+          load={async () => ({
+            posts: [await notificationPost(session.token, profileUserId!)],
+          })}
+          emptyTitle="Post unavailable"
+          hint="This post may be private or removed."
+        />
+      );
     case 'messages':
       return (
         <LiveMessagesScreen
+          target={
+            contact || (profileUserId ? { id: profileUserId } : undefined)
+          }
+          share={profileCollection}
           onOpenProfile={onOpenProfile}
           key={session.userId}
           token={session.token}
@@ -687,6 +737,7 @@ function MainScreen({
     case 'profile':
       return (
         <LiveProfileScreen
+          onPublish={onPublish}
           role={role}
           username={username}
           token={session.token}
@@ -1025,7 +1076,18 @@ function formatPostDate(value?: string): string {
   });
 }
 
-function LinkedPostText({ text, title }: { text: string; title?: boolean }) {
+function LinkedPostText({
+  text,
+  title,
+  formatted,
+}: {
+  formatted?: boolean;
+  text: string;
+  title?: boolean;
+}) {
+  const { go, userId } = useInboxState();
+  const plain = (value: string, key: number) =>
+    formatted ? <Formatted key={'run' + key} value={value} /> : value;
   const [expanded, setExpanded] = useState(false);
   const collapsed = !expanded && text.length > 280;
   const end = collapsed ? 280 : text.length;
@@ -1041,29 +1103,32 @@ function LinkedPostText({ text, title }: { text: string; title?: boolean }) {
     let url = match[0].replace(/[.,;:!?]+$/, '');
     if (url.endsWith(')') && !url.includes('(')) url = url.slice(0, -1);
     if (!url) continue;
-    if (index > from) pieces.push(text.slice(from, index));
+    if (index > from) pieces.push(plain(text.slice(from, index), from));
     const href = /^https?:\/\//i.test(url) ? url : 'https://' + url;
+    const profile = sharedProfile(href);
     pieces.push(
       <Text
         key={index}
         accessibilityRole="link"
-        accessibilityLabel={url}
+        accessibilityLabel={profile ? 'View shared profile' : url}
         style={styles.postLink}
         onPress={() =>
-          Linking.openURL(href).catch(() =>
-            Alert.alert(
-              'Unable to open link',
-              'Check the address and try again.',
-            ),
-          )
+          profile
+            ? go('profile', profile === userId ? undefined : profile)
+            : Linking.openURL(href).catch(() =>
+                Alert.alert(
+                  'Unable to open link',
+                  'Check the address and try again.',
+                ),
+              )
         }
       >
-        {url.slice(0, end - index)}
+        {profile ? 'View shared profile' : url.slice(0, end - index)}
       </Text>,
     );
     from = index + url.length;
   }
-  if (from < end) pieces.push(text.slice(from, end));
+  if (from < end) pieces.push(plain(text.slice(from, end), from));
   return (
     <View>
       <Text style={title ? styles.postTitle : styles.postText}>
@@ -1954,14 +2019,19 @@ function Avatar({
 }
 
 function LiveMessagesScreen({
+  target,
+  share,
   onOpenProfile,
   token,
   userId,
 }: {
+  target?: Contact;
+  share?: string;
   onOpenProfile: OpenProfile;
   token: string;
   userId: string;
 }) {
+  const model = useMessageThreads(token, userId, target, share);
   const {
     contactState,
     contacts,
@@ -1969,16 +2039,48 @@ function LiveMessagesScreen({
     thread,
     canSend,
     select,
-    edit,
+
     send,
     reload,
     older,
     refresh,
-  } = useMessageThreads(token, userId);
+  } = model;
+  const chatList = useRef<React.ElementRef<typeof ScrollView>>(null);
+  const followEnd = useRef(true);
+  const dragging = useRef(false);
+  React.useLayoutEffect(() => {
+    followEnd.current = true;
+    dragging.current = false;
+  }, [current?.id]);
+  function scrollLatest() {
+    if (followEnd.current) chatList.current?.scrollToEnd({ animated: false });
+  }
+  function chooseContact() {
+    followEnd.current = false;
+    chatList.current?.scrollTo({ y: 0, animated: true });
+  }
   const recipient = current?.fullName || 'Thinkers member';
   return (
     <View style={styles.flex}>
       <RouteScroll
+        scrollRef={chatList}
+        onScrollBeginDrag={() => {
+          dragging.current = true;
+          followEnd.current = false;
+        }}
+        onScroll={({ nativeEvent: event }) => {
+          if (dragging.current)
+            followEnd.current =
+              event.contentSize.height -
+                event.contentOffset.y -
+                event.layoutMeasurement.height <
+              64;
+        }}
+        onScrollEndDrag={() => {
+          dragging.current = false;
+        }}
+        onContentSizeChange={scrollLatest}
+        onLayout={scrollLatest}
         refreshControl={
           <RefreshControl
             refreshing={!!contactState.refreshing}
@@ -1990,54 +2092,62 @@ function LiveMessagesScreen({
       >
         <Text style={styles.screenHeading}>Messages</Text>
         <Text style={styles.screenSubheading}>
-          Conversations and online presence from Thinkers.
+          {model.ready
+            ? 'Connected · Select a conversation'
+            : 'Live updates paused · Pull down to refresh'}
         </Text>
 
-        {contactState.data &&
+        {target && !current && (
+          <RequestState state={model.requested} subject="recipient" />
+        )}
+        {(contactState.data || contacts.length > 0) &&
           (contacts.length ? (
-            contacts.map(contact => {
-              const selected = current?.id === contact.id;
-              const name = contact.fullName || 'Thinkers member';
-              const role = roleOf(contact.role || contact.user_role);
-              return (
-                <View
-                  key={contact.id}
-                  style={[
-                    styles.messageRow,
-                    selected && styles.selectedContact,
-                  ]}
-                >
-                  <Pressable
-                    accessibilityLabel={'View profile of ' + name}
-                    accessibilityRole="button"
-                    onPress={() => onOpenProfile(contact.id)}
+            <ScrollView horizontal keyboardShouldPersistTaps="handled">
+              {contacts.map(contact => {
+                const selected = current?.id === contact.id;
+                const name = contact.fullName || 'Thinkers member';
+                const role = roleOf(contact.role || contact.user_role);
+                return (
+                  <View
+                    key={contact.id}
+                    style={[
+                      styles.messageRow,
+                      styles.contactCard,
+                      selected && styles.selectedContact,
+                    ]}
                   >
-                    <Avatar
-                      name={name}
-                      role={role}
-                      memberId={contact.id}
-                      profilePicture={contact.profilePicture}
-                    />
-                    {contact.isOnline && <View style={styles.onlineDot} />}
-                  </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityState={{ selected }}
-                    accessibilityLabel={'Chat with ' + name}
-                    style={styles.flex}
-                    onPress={() => select(contact.id)}
-                  >
-                    <Text style={styles.postName}>{name}</Text>
-                    <Text style={styles.mutedText}>
-                      <RoleText role={role} />
-                      {contact.unreadCount
-                        ? ' · ' + contact.unreadCount + ' unread'
-                        : ''}
-                    </Text>
-                  </Pressable>
-                </View>
-              );
-            })
+                    <Pressable
+                      accessibilityLabel={'View profile of ' + name}
+                      accessibilityRole="button"
+                      onPress={() => onOpenProfile(contact.id)}
+                    >
+                      <Avatar
+                        name={name}
+                        role={role}
+                        memberId={contact.id}
+                        profilePicture={contact.profilePicture}
+                      />
+                      {contact.isOnline && <View style={styles.onlineDot} />}
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityState={{ selected }}
+                      accessibilityLabel={'Chat with ' + name}
+                      style={styles.flex}
+                      onPress={() => select(contact.id)}
+                    >
+                      <Text style={styles.postName}>{name}</Text>
+                      <Text style={styles.mutedText}>
+                        <RoleText role={role} />
+                        {contact.unreadCount
+                          ? ' · ' + contact.unreadCount + ' unread'
+                          : ''}
+                      </Text>
+                    </Pressable>
+                  </View>
+                );
+              })}
+            </ScrollView>
           ) : (
             <View style={styles.emptyState}>
               <Text style={styles.emptyTitle}>No conversations yet</Text>
@@ -2052,6 +2162,11 @@ function LiveMessagesScreen({
         <More list={contactState} label="Load more contacts" />
         {current && (
           <View key={current.id}>
+            {thread.receiptError && (
+              <Pressable accessibilityRole="button" onPress={model.retryRead}>
+                <Text style={styles.linkText}>Retry marking as read</Text>
+              </Pressable>
+            )}
             {thread.loading && (
               <ActivityIndicator
                 color={colors.primary}
@@ -2089,7 +2204,24 @@ function LiveMessagesScreen({
                 <Text style={styles.mutedText}>
                   {message.sender === userId ? 'You' : recipient}
                 </Text>
-                <LinkedPostText text={message.text || ''} />
+                {!!message.text && (
+                  <LinkedPostText formatted text={message.text} />
+                )}
+                {message.fileUrl && (
+                  <PostAttachment
+                    token={token}
+                    file={{
+                      filename: message.fileUrl,
+                      originalname: message.fileName,
+                      mimetype: message.type,
+                    }}
+                  />
+                )}
+                {message.sender === userId && (
+                  <Text style={styles.mutedText}>
+                    {message.isRead ? 'Read' : 'Sent'}
+                  </Text>
+                )}
               </View>
             ))}
           </View>
@@ -2097,9 +2229,23 @@ function LiveMessagesScreen({
       </RouteScroll>
       {current && (
         <View key={current.id} style={styles.messageFooter}>
-          <Text style={styles.postName} numberOfLines={1}>
-            To {recipient}
-          </Text>
+          <View style={styles.recipientRow}>
+            <Text style={[styles.postName, styles.flex]} numberOfLines={1}>
+              To {recipient}
+              {model.typing
+                ? ' · typing…'
+                : current.isOnline
+                ? ' · Online'
+                : ''}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              hitSlop={8}
+              onPress={chooseContact}
+            >
+              <Text style={styles.linkText}>Contacts ↑</Text>
+            </Pressable>
+          </View>
           {thread.sendError && (
             <View style={styles.retryRow}>
               <Text
@@ -2109,7 +2255,10 @@ function LiveMessagesScreen({
                 Send failed. {thread.sendError}
               </Text>
               <Pressable
-                onPress={send}
+                onPress={() => {
+                  followEnd.current = true;
+                  send();
+                }}
                 disabled={!canSend}
                 accessibilityRole="button"
                 style={styles.retryButton}
@@ -2118,29 +2267,29 @@ function LiveMessagesScreen({
               </Pressable>
             </View>
           )}
-          <View style={styles.composer}>
-            <TextInput
-              style={styles.composerInput}
-              placeholder="Write a message"
-              accessibilityLabel={'Message for ' + recipient}
-              value={thread.draft}
-              onChangeText={edit}
-              editable={!thread.sending}
-            />
-            <Pressable
-              accessibilityLabel={'Send to ' + recipient}
-              accessibilityRole="button"
-              style={[styles.sendButton, !canSend && styles.buttonDisabled]}
-              onPress={send}
-              disabled={!canSend}
-            >
-              {thread.sending ? (
-                <ActivityIndicator color={colors.surface} />
-              ) : (
-                <Text style={styles.sendText}>➤</Text>
-              )}
-            </Pressable>
-          </View>
+          <ChatTools
+            model={model}
+            recipient={recipient}
+            inputStyle={styles.composerInput}
+            sendButton={
+              <Pressable
+                accessibilityLabel={'Send to ' + recipient}
+                accessibilityRole="button"
+                style={[styles.sendButton, !canSend && styles.buttonDisabled]}
+                onPress={() => {
+                  followEnd.current = true;
+                  send();
+                }}
+                disabled={!canSend}
+              >
+                {thread.sending ? (
+                  <ActivityIndicator color={colors.surface} />
+                ) : (
+                  <Text style={styles.sendText}>➤</Text>
+                )}
+              </Pressable>
+            }
+          />
         </View>
       )}
     </View>
@@ -2156,6 +2305,9 @@ function LiveNotificationsScreen({
   token: string;
   userId: string;
 }) {
+  const live = useInboxState();
+  const busy = useRef(false);
+  const [failed, setFailed] = useState(false);
   const request = useRoutePages(
     userId,
     async page => {
@@ -2163,7 +2315,36 @@ function LiveNotificationsScreen({
       return { rows: result.data, pagination: result.pagination };
     },
     row => row._id,
+    { keepDepthOnRefresh: true },
   );
+  const revision = live.sync + '/' + live.alertsVersion;
+  const seen = useRef(revision);
+  useEffect(() => {
+    if (seen.current !== revision) {
+      seen.current = revision;
+      request.refresh();
+    }
+  }, [revision, request]);
+  async function open(item: Notification, id?: string) {
+    if (busy.current) return;
+    busy.current = true;
+    setFailed(false);
+    try {
+      if (item._id && !item.isRead && !live.readIds.has(item._id))
+        await live.confirmAlert(item._id);
+      if (item.post_id) live.go('post', item.post_id);
+      else if (id) onOpenProfile(id);
+      else
+        Alert.alert(
+          item.title || 'Notification',
+          item.message || 'New Thinkers activity',
+        );
+    } catch {
+      setFailed(true);
+    } finally {
+      busy.current = false;
+    }
+  }
   const items = request.data || [];
   return (
     <RouteScroll
@@ -2172,7 +2353,10 @@ function LiveNotificationsScreen({
       refreshControl={
         <RefreshControl
           refreshing={!!request.refreshing}
-          onRefresh={request.refresh}
+          onRefresh={() => {
+            request.refresh();
+            live.refreshAlerts();
+          }}
         />
       }
     >
@@ -2181,6 +2365,11 @@ function LiveNotificationsScreen({
         Live activity from your Thinkers account.
       </Text>
 
+      {failed && (
+        <Text accessibilityRole="alert" style={styles.infoText}>
+          Could not mark as read. Tap the notification to retry.
+        </Text>
+      )}
       {request.data &&
         (items.length ? (
           items.map((item, index) => {
@@ -2192,9 +2381,15 @@ function LiveNotificationsScreen({
               <Pressable
                 key={item._id || index}
                 style={styles.notificationRow}
-                disabled={!id}
-                accessibilityLabel={id ? 'View profile of ' + name : undefined}
-                onPress={() => id && onOpenProfile(id)}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  item.post_id
+                    ? 'Open post from ' + name
+                    : id
+                    ? 'View profile of ' + name
+                    : item.title || item.message
+                }
+                onPress={() => open(item, id)}
               >
                 {id || actor?.fullName ? (
                   <Avatar
@@ -2216,7 +2411,9 @@ function LiveNotificationsScreen({
                     {name} {actor?.role ? <RoleText role={role} /> : null}
                   </Text>
                 </View>
-                {!item.isRead && <View style={styles.unreadDot} />}
+                {!item.isRead && !live.readIds.has(item._id || '') && (
+                  <View style={styles.unreadDot} />
+                )}
               </Pressable>
             );
           })
@@ -2255,6 +2452,7 @@ async function readSection(
 }
 
 function LiveProfileScreen({
+  onPublish,
   role,
   username,
   token,
@@ -2264,6 +2462,7 @@ function LiveProfileScreen({
   onOpenProfilePosts,
   onOpenProfileCollection,
 }: {
+  onPublish: () => void;
   role: Role;
   username: string;
   token: string;
@@ -2390,6 +2589,7 @@ function LiveProfileScreen({
             disabled={followingBusy}
             style={[
               styles.primaryButton,
+              styles.followButton,
               followingBusy && styles.buttonDisabled,
             ]}
             onPress={follow}
@@ -2399,6 +2599,17 @@ function LiveProfileScreen({
             </Text>
           </Pressable>
         )}
+        <ProfileActions
+          person={{
+            id: userId,
+            fullName: person.name,
+            role: person.role,
+            profilePicture: person.picture,
+          }}
+          token={token}
+          shareable={own || (!!overview.data && !overview.problem)}
+          onPublish={onPublish}
+        />
       </View>
       <RoleProfileTabs
         key={accessVersion}
@@ -3190,7 +3401,7 @@ function DiscoveryScreen({
   );
 }
 
-function BottomNav({screen, onNavigate}: {screen: Screen; onNavigate: (screen: Screen) => void}) { const items: Array<{screen: Screen; label: string; icon: string}> = [{screen: 'home', label: 'Home', icon: '⌂'}, {screen: 'search', label: 'Search', icon: '⌕'}, {screen: 'create', label: 'Create', icon: '+'}, {screen: 'messages', label: 'Messages', icon: '✉'}, {screen: 'notifications', label: 'Alerts', icon: '♧'}, {screen: 'profile', label: 'Profile', icon: '◯'}]; return <View style={styles.bottomNav}>{items.map(item => <Pressable key={item.screen} style={styles.bottomItem} onPress={() => onNavigate(item.screen)}><Text style={[styles.bottomIcon, screen === item.screen && styles.bottomActive]}>{item.icon}</Text><Text style={[styles.bottomLabel, screen === item.screen && styles.bottomActive]}>{item.label}</Text></Pressable>)}</View>; }
+function BottomNav({screen, onNavigate}: {screen: Screen; onNavigate: (screen: Screen) => void}) { const items: Array<{screen: Screen; label: string; icon: string}> = [{screen: 'home', label: 'Home', icon: '⌂'}, {screen: 'search', label: 'Search', icon: '⌕'}, {screen: 'create', label: 'Create', icon: '+'}, {screen: 'messages', label: 'Messages', icon: '✉'}, {screen: 'notifications', label: 'Alerts', icon: '♧'}, {screen: 'profile', label: 'Profile', icon: '◯'}]; return <View style={styles.bottomNav}>{items.map(item => <Pressable key={item.screen} style={styles.bottomItem} onPress={() => onNavigate(item.screen)}><Text style={[styles.bottomIcon, screen === item.screen && styles.bottomActive]}>{item.icon}</Text>{item.screen === 'messages' && <Badge messages />}{item.screen === 'notifications' && <Badge />}<Text style={[styles.bottomLabel, screen === item.screen && styles.bottomActive]}>{item.label}</Text></Pressable>)}</View>; }
 
 function Drawer({onSelf,role, profilePicture, selected, onClose, onNavigate, onLogout}: {onSelf:()=>void;role: Role; profilePicture?: string | null; selected: Screen; onClose: () => void; onNavigate: (screen: Screen) => void; onLogout: () => void}) { return <View style={styles.drawerOverlay}><Pressable style={styles.drawerScrim} onPress={onClose} /><View style={styles.drawer}><View style={styles.drawerHeader}><Pressable accessibilityRole="button" accessibilityLabel="View my profile" onPress={onSelf}><Avatar name="You" role={role} profilePicture={profilePicture} small /></Pressable><View><Text style={styles.drawerTitle}>Thinkers</Text><Text style={[styles.drawerRole, {color: colors.roles[role]}]}>{roleInitial(role)} · {role}</Text></View><Pressable onPress={onClose}><Text style={styles.close}>×</Text></Pressable></View><ScrollView>{menuItems.map(item => <Pressable key={item.screen} style={[styles.drawerItem, selected === item.screen && styles.drawerItemActive]} onPress={() => onNavigate(item.screen)}><Text style={styles.drawerIcon}>{item.icon}</Text><Text style={styles.drawerLabel}>{item.label}</Text></Pressable>)}<Pressable style={styles.drawerItem} onPress={onLogout}><Text style={styles.drawerIcon}>↪</Text><Text style={styles.drawerLabel}>Logout</Text></Pressable></ScrollView></View></View>; }
 
@@ -3224,7 +3435,7 @@ const styles = StyleSheet.create({
   createPrompt: {backgroundColor: colors.surface, borderRadius: 16, padding: 12, flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderColor: colors.border, marginBottom: 16}, avatar: {width: 38, height: 38, borderRadius: 19, backgroundColor: '#E9ECFF', justifyContent: 'center', alignItems: 'center', marginRight: 10}, avatarImage: {width: '100%', height: '100%', borderRadius: 19}, avatarImageSmall: {width: '100%', height: '100%', borderRadius: 22}, avatarText: {fontSize: 16, color: colors.primary, fontWeight: '800'}, promptText: {flex: 1, color: colors.muted, fontSize: 13}, addText: {fontSize: 25, color: colors.primary}, tabRow: {flexDirection: 'row', gap: 7, marginBottom: 8}, feedTab: {paddingHorizontal: 10, paddingVertical: 8, borderRadius: 10, backgroundColor: '#EEF0F6'}, feedTabActive: {backgroundColor: colors.primary}, feedTabText: {fontSize: 11, color: colors.text, fontWeight: '700'}, feedTabTextActive: {color: colors.surface},
   card: {backgroundColor: colors.surface, borderRadius: 16, padding: 14, marginBottom: 12, borderWidth: 1, borderColor: colors.border}, postHeaderRow: {flexDirection: 'row', alignItems: 'center', marginBottom: 10}, postHeader: {flexDirection: 'row', alignItems: 'center'}, postHeaderAuthor: {flex: 1, minWidth: 0}, postName: {fontSize: 14, fontWeight: '800', color: colors.navy}, postMeta: {fontSize: 11, color: colors.muted, marginTop: 3}, postTypeLabel: {fontSize: 11, color: colors.primary, fontWeight: '800', marginTop: 3}, moreButton: {marginLeft: 6, paddingHorizontal: 2, paddingVertical: 4, width: 30, alignItems: 'center', justifyContent: 'center'}, more: {color: colors.muted, fontWeight: '800', letterSpacing: 1}, postText: {fontSize: 14, color: colors.text, lineHeight: 20}, postLink: {color: colors.primary, textDecorationLine: 'underline'}, readMore: {color: colors.primary, fontWeight: '800', fontSize: 12, marginTop: 6}, actionRow: {flexDirection: 'row', alignItems:'center',flexWrap:'wrap',columnGap:2,justifyContent: 'space-between', marginTop: 14, paddingTop: 4, borderTopWidth: 1, borderTopColor: '#F0F1F4'}, action: {fontSize: 12, color: colors.muted, fontWeight: '700'}, commentBox: {marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: colors.border}, commentInput: {backgroundColor: colors.background, borderRadius: 10, paddingHorizontal: 12, minHeight: 42, color: colors.text}, commentButton: {alignSelf: 'flex-end', backgroundColor: colors.primary, borderRadius: 9, paddingHorizontal: 16, paddingVertical: 9, marginTop: 7}, commentButtonText: {color: colors.surface, fontWeight: '800'}, commentText: {fontSize: 12, color: colors.text, lineHeight: 17, marginTop: 9}, commentAuthor: {fontWeight: '800', color: colors.navy}, profileDataCard: {backgroundColor: colors.surface, borderRadius: 16, borderWidth: 1, borderColor: colors.border, padding: 14, marginTop: 14}, profileDataRow: {flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: colors.border}, profileDataLabel: {fontSize: 12, color: colors.muted, fontWeight: '700'}, profileDataValue: {fontSize: 12, color: colors.text, maxWidth: '58%', textAlign: 'right'}, profileDataValueWide: {fontSize: 13, color: colors.text, lineHeight: 19}, profileTabsCard: {backgroundColor: colors.surface, borderRadius: 16, borderWidth: 1, borderColor: colors.border, padding: 12, marginTop: 14}, profileTabRow: {gap: 8, paddingVertical: 4}, profileTabButton: {paddingHorizontal: 12, paddingVertical: 9, borderRadius: 10, backgroundColor: '#EEF0F6'}, profileTabButtonActive: {backgroundColor: colors.primary}, profileTabButtonText: {fontSize: 11, color: colors.text, fontWeight: '700'}, profileTabButtonTextActive: {color: colors.surface}, profileTabLoader: {marginVertical: 22}, profileTabData: {marginTop: 10}, profileFieldBlock: {paddingVertical: 9, borderBottomWidth: 1, borderBottomColor: colors.border}, profileFieldInput: {backgroundColor: colors.background, borderRadius: 9, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 10, minHeight: 42, marginTop: 5, color: colors.text}, editProfileImage: {alignItems: 'center', marginVertical: 10}, mediaPlaceholder: {height: 130, backgroundColor: '#DDE5F8', borderRadius: 12, justifyContent: 'center', alignItems: 'center', marginTop: 12}, videoLarge: {height: 190, backgroundColor: '#CBD5F4', borderRadius: 16, justifyContent: 'center', alignItems: 'center', marginVertical: 14}, playCircle: {fontSize: 34, color: colors.primary}, mediaText: {fontSize: 12, color: colors.navy, fontWeight: '800', marginTop: 6},
   searchInput: {backgroundColor: colors.surface, borderRadius: 12, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 14, height: 46, color: colors.text, marginBottom: 18}, input: {backgroundColor: colors.surface, borderRadius: 12, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 13, minHeight: 46, color: colors.text, marginBottom: 14}, multiline: {minHeight: 120, paddingTop: 12}, fieldLabel: {fontSize: 12, fontWeight: '800', color: colors.navy, marginBottom: 7, marginTop: 8}, chipRow: {flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10}, chip: {backgroundColor: '#EEF0F6', borderRadius: 99, paddingHorizontal: 11, paddingVertical: 8, fontSize: 11, color: colors.text, fontWeight: '700'}, filterCard: {backgroundColor: colors.surface, borderRadius: 14, borderWidth: 1, borderColor: colors.border, padding: 13, gap: 13}, filterText: {fontSize: 13, color: colors.text}, buttonRow: {flexDirection: 'row', gap: 10, marginTop: 8}, primaryButtonSmall: {flex: 1, backgroundColor: colors.action, paddingVertical: 14, borderRadius: 12, alignItems: 'center'}, secondaryButton: {borderWidth: 1, borderColor: colors.primary, paddingVertical: 13, borderRadius: 12, alignItems: 'center', paddingHorizontal: 20}, secondaryButtonText: {color: colors.primary, fontWeight: '800'}, infoBox: {backgroundColor: '#E8F2FF', padding: 12, borderRadius: 12, marginBottom: 8}, infoText: {fontSize: 12, color: colors.navy, lineHeight: 18},
-  groupTitle: {fontSize: 13, fontWeight: '800', color: colors.navy, paddingVertical: 10}, messageRow: {backgroundColor: colors.surface, borderRadius: 14, padding: 12, flexDirection: 'row', alignItems: 'center', marginBottom: 8, borderWidth: 1, borderColor: colors.border}, onlineDot: {position: 'absolute', width: 10, height: 10, borderRadius: 5, backgroundColor: colors.success, bottom: 0, right: 1, borderWidth: 2, borderColor: colors.surface}, mutedText: {fontSize: 12, color: colors.muted, lineHeight: 18}, composer: {paddingVertical: 10, backgroundColor: colors.surface, flexDirection: 'row', alignItems: 'center'}, composerInput: {flex: 1, backgroundColor: colors.background, borderRadius: 22, paddingHorizontal: 15, height: 44, color: colors.text}, sendButton: {width: 42, height: 42, borderRadius: 21, backgroundColor: colors.primary, justifyContent: 'center', alignItems: 'center', marginLeft: 8}, sendText: {color: colors.surface, fontSize: 18},
+  groupTitle: {fontSize: 13, fontWeight: '800', color: colors.navy, paddingVertical: 10}, recipientRow: {flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 32}, followButton: {minWidth: 164, paddingHorizontal: 20}, contactCard: {width: 220, marginRight: 10}, messageRow: {backgroundColor: colors.surface, borderRadius: 14, padding: 12, flexDirection: 'row', alignItems: 'center', marginBottom: 8, borderWidth: 1, borderColor: colors.border}, onlineDot: {position: 'absolute', width: 10, height: 10, borderRadius: 5, backgroundColor: colors.success, bottom: 0, right: 1, borderWidth: 2, borderColor: colors.surface}, mutedText: {fontSize: 12, color: colors.muted, lineHeight: 18}, composer: {paddingVertical: 10, backgroundColor: colors.surface, flexDirection: 'row', alignItems: 'center'}, composerInput: {flex: 1, backgroundColor: colors.background, borderRadius: 22, paddingHorizontal: 15, height: 44, color: colors.text}, sendButton: {width: 42, height: 42, borderRadius: 21, backgroundColor: colors.primary, justifyContent: 'center', alignItems: 'center', marginLeft: 8}, sendText: {color: colors.surface, fontSize: 18},
   notificationRow: {backgroundColor: colors.surface, borderRadius: 14, padding: 13, flexDirection: 'row', alignItems: 'center', marginBottom: 8, borderWidth: 1, borderColor: colors.border}, notificationIcon: {fontSize: 22, color: colors.primary, marginRight: 12}, unreadDot: {width: 8, height: 8, borderRadius: 4, backgroundColor: colors.action}, emptyState: {padding: 26, alignItems: 'center', justifyContent: 'center', flex: 1}, emptyTitle: {fontSize: 18, fontWeight: '800', color: colors.navy, marginBottom: 6},
   profileHero: {backgroundColor: colors.surface, borderRadius: 18, alignItems: 'center', padding: 20, borderWidth: 1, borderColor: colors.border}, profileAvatar: {width: 88, height: 88, borderRadius: 44, borderWidth: 4, backgroundColor: '#EEF0FF', justifyContent: 'center', alignItems: 'center', marginBottom: 10}, profileAvatarImage: {width: '100%', height: '100%', borderRadius: 44}, profileAvatarText: {fontSize: 32, color: colors.primary, fontWeight: '800'}, profileGrid: {flexDirection: 'row', flexWrap: 'wrap', gap: 9}, profileItem: {width: '48%', backgroundColor: colors.surface, borderRadius: 14, padding: 13, borderWidth: 1, borderColor: colors.border}, profileItemIcon: {fontSize: 20, color: colors.primary}, profileItemText: {fontSize: 13, color: colors.navy, fontWeight: '800', marginTop: 5, marginBottom: 3}, upgradeCard: {backgroundColor: '#E9ECFF', padding: 16, borderRadius: 16, marginTop: 16, marginBottom: 14}, upgradeTitle: {fontSize: 16, color: colors.primaryDark, fontWeight: '800', marginBottom: 4}, mediaGrid: {flexDirection: 'row', flexWrap: 'wrap', gap: 10}, mediaTile: {width: '48%', backgroundColor: colors.surface, borderRadius: 14, padding: 18, borderWidth: 1, borderColor: colors.border, minHeight: 130}, mediaTileIcon: {fontSize: 30, color: colors.primary, marginBottom: 14},
   loadMoreButton: {alignSelf: 'center', backgroundColor: colors.primary, borderRadius: 12, paddingHorizontal: 24, paddingVertical: 12, marginVertical: 10}, loadMoreText: {color: colors.surface, fontWeight: '800'}, actionCount: {fontSize: 12, color: colors.primary, fontWeight: '800', paddingHorizontal: 3}, actionUserRow: {flexDirection: 'row', alignItems: 'center', paddingVertical: 11, borderBottomWidth: 1, borderBottomColor: colors.border},

@@ -1,3 +1,4 @@
+import type { Contact } from './api';
 import React, {
   createContext,
   useCallback,
@@ -12,7 +13,12 @@ import type { ScrollViewProps } from 'react-native';
 import type { Screen } from './types';
 
 type ExitGuard = (leave: () => void) => void;
-type Target = { screen: Screen; userId?: string; section?: string };
+type Target = {
+  screen: Screen;
+  userId?: string;
+  section?: string;
+  contact?: Contact;
+};
 type Route = Target & {
   id: number;
   values: Map<string, unknown>;
@@ -49,9 +55,15 @@ export function useNavigation() {
     return () => listener.remove();
   }, [back]);
 
-  function navigate(screen: Screen, userId?: string, section?: string) {
+  function navigate(
+    screen: Screen,
+    userId?: string,
+    section?: string,
+    contact?: Contact,
+  ) {
     setDrawerOpen(false);
     if (
+      !(screen === 'messages' && userId) &&
       current.screen === screen &&
       current.userId === userId &&
       current.section === section
@@ -62,6 +74,7 @@ export function useNavigation() {
         screen,
         userId,
         section,
+        contact,
         id: ++nextId.current,
         values: new Map(),
       };
@@ -73,6 +86,8 @@ export function useNavigation() {
             item.userId === userId &&
             item.section === section,
         );
+        if (existing >= 0 && screen === 'messages' && userId)
+          return [...prev.slice(0, existing), entry];
         if (existing >= 0) return prev.slice(0, existing + 1);
         return [...prev, entry];
       });
@@ -108,13 +123,17 @@ export function useRouteState<T>(key: string, initial: T) {
 }
 
 export function RouteScroll({
+  scrollRef,
   onScroll,
   onContentSizeChange,
   onLayout,
   ...props
-}: ScrollViewProps) {
+}: ScrollViewProps & {
+  scrollRef?: React.RefObject<React.ElementRef<typeof ScrollView> | null>;
+}) {
   const entry = useContext(RouteContext);
-  const ref = useRef<React.ElementRef<typeof ScrollView>>(null);
+  const ownRef = useRef<React.ElementRef<typeof ScrollView>>(null);
+  const ref = scrollRef || ownRef;
   const target = useRef(Number(entry?.values.get('offset') || 0));
   const viewport = useRef(0);
   const content = useRef(0);

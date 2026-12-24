@@ -1,3 +1,5 @@
+import { alertsEnabled, setAlerts } from './inboxAlerts';
+import { useInboxState } from './LiveInbox';
 import React, { useState } from 'react';
 import { Alert, Pressable, Text, TextInput, View } from 'react-native';
 import { PostSheet, Submit, useSubmission } from './PostForms';
@@ -399,6 +401,7 @@ export function SettingsScreen({ session }: { session: Session }) {
           />
         ))}
       </View>
+      <BackgroundAlerts userId={userId} />
       <View style={s.card}>
         <Text style={s.heading}>Privacy settings</Text>
         <Text style={s.note}>
@@ -540,5 +543,49 @@ export function HelpScreen({ token }: { token: string }) {
         ))}
       </View>
     </RouteScroll>
+  );
+}
+
+function BackgroundAlerts({ userId }: { userId: string }) {
+  const live = useInboxState();
+  const [revision, refresh] = useState(0);
+  const status = useResource(
+    userId,
+    () => alertsEnabled(userId),
+    revision + live.sync,
+  );
+  const task = useSubmission();
+  const enabled = !!status.data;
+  function toggle() {
+    task.run(async () => {
+      const next = await setAlerts(userId, !enabled);
+      refresh(n => n + 1);
+      if (next) {
+        live.refreshChats();
+        live.refreshAlerts();
+      }
+    });
+  }
+  return (
+    <View style={s.card}>
+      <Text style={s.heading}>Background alerts</Text>
+      <Text style={s.note}>
+        Check for new messages and notifications periodically. Android may delay
+        checks. Alerts hide message content.
+      </Text>
+      <RequestState state={status} subject="background alerts" />
+      {!!task.error && (
+        <Text accessibilityRole="alert" style={s.note}>
+          {task.error}
+        </Text>
+      )}
+      <Action
+        disabled={task.busy || status.loading || status.data === undefined}
+        label={
+          enabled ? 'Disable background alerts' : 'Enable background alerts'
+        }
+        onPress={toggle}
+      />
+    </View>
   );
 }

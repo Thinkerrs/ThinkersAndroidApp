@@ -9,6 +9,7 @@ import { AppState } from 'react-native';
 import { clearSession, logout, restoreSession, validateSession } from './auth';
 import type { Session } from './auth';
 import { ApiError, onSessionExpired } from './config';
+import { disableAlerts } from './inboxAlerts';
 import { connectThinkerSocket } from './socket';
 
 type Account =
@@ -22,6 +23,8 @@ export function useAccount() {
   const [checkFailed, setCheckFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const leaving = useRef(false);
+  const [connection, setConnection] =
+    useState<ReturnType<typeof connectThinkerSocket>>();
 
   const close = useCallback(
     async (session: Session | null, expired = false) => {
@@ -30,6 +33,7 @@ export function useAccount() {
       setAccount({ kind: 'pending' });
       setCheckFailed(false);
       try {
+        if (session) await disableAlerts(session.userId);
         if (expired) await clearSession();
         else await logout(session);
         setAccount({ kind: 'login', expired });
@@ -80,7 +84,7 @@ export function useAccount() {
   useLayoutEffect(() => {
     if (session)
       return onSessionExpired(session.token, () => {
-        close(null, true);
+        close(session, true);
       });
   }, [session, close]);
 
@@ -98,7 +102,7 @@ export function useAccount() {
       } catch (error) {
         if (!active) return;
         if (error instanceof ApiError && error.status === 401)
-          await close(null, true);
+          await close(session, true);
         else setCheckFailed(true);
       } finally {
         checking = false;
@@ -108,6 +112,7 @@ export function useAccount() {
       if (state === 'active') validate();
     });
     const socket = connectThinkerSocket(session.token, session.userId);
+    setConnection(socket);
     socket.on('connect_error', error => {
       if (/authentication|user identity|account not found/i.test(error.message))
         validate();
@@ -117,6 +122,7 @@ export function useAccount() {
       active = false;
       listener.remove();
       socket.disconnect();
+      setConnection(undefined);
     };
   }, [session, close, recheck]);
 
@@ -134,6 +140,7 @@ export function useAccount() {
   };
   return {
     account,
+    connection,
     checkFailed,
     retry,
     signOut: () => close(session),

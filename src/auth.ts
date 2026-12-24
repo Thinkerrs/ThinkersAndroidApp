@@ -99,6 +99,14 @@ export function declineTerms(session: Session) {
   }).catch(() => undefined);
 }
 
+// A background job must never migrate, delete or replace a foreground login.
+export async function readProtectedSession() {
+  const saved = await Keychain.getGenericPassword({ service });
+  if (!saved) return null;
+  const session = parse(saved.password);
+  return session && saved.username === session.userId ? session : null;
+}
+
 export async function restoreSession(): Promise<Session | null> {
   const saved = await Keychain.getGenericPassword({ service });
   if (saved) {

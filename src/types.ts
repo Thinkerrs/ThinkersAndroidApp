@@ -3,6 +3,7 @@ export type Screen =
   | 'search'
   | 'create'
   | 'messages'
+  | 'post'
   | 'notifications'
   | 'profile'
   | 'profilePosts'
@@ -15,4 +16,3 @@ export type Screen =
   | 'help';
 
 export type FeedTab = 'Global' | 'Friends' | 'Following' | 'Followers';
-
