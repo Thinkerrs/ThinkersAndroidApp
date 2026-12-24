@@ -21,7 +21,13 @@ import { useRouteState } from './navigation';
 import { ActivityProvider } from './postActivity';
 import { colors } from './theme';
 
-type PostId = { postId?: string; _id?: string; post_id?: string };
+type PostId = {
+  postId?: string;
+  _id?: string;
+  post_id?: string;
+  originalPostId?: string;
+  original_user?: { original_user?: { post_id?: string } };
+};
 type Deletions = { ids: ReadonlySet<string>; remove: (id: string) => void };
 const DeletedPosts = createContext<Deletions | null>(null);
 
@@ -59,7 +65,13 @@ export function useVisiblePosts<T extends PostId>(items: T[]) {
     () =>
       ids.size
         ? items.filter(
-            item => !ids.has(item.postId || item._id || item.post_id || ''),
+            item =>
+              !ids.has(item.postId || item._id || item.post_id || '') &&
+              !ids.has(
+                item.originalPostId ||
+                  item.original_user?.original_user?.post_id ||
+                  '',
+              ),
           )
         : items,
     [items, ids],
@@ -82,6 +94,7 @@ type Props = {
   visibility?: string;
   onSaved: (value: Audience) => void;
   onBusy: (busy: boolean) => void;
+  onDeleted?: () => void;
 };
 
 export function OwnerActions({
@@ -90,6 +103,7 @@ export function OwnerActions({
   visibility,
   onSaved,
   onBusy,
+  onDeleted,
 }: Props) {
   const { remove } = useDeletions();
   const [editing, setEditing] = useState(false);
@@ -140,6 +154,7 @@ export function OwnerActions({
       if (result?.status !== 'success')
         throw new Error(result?.message || 'Deletion was not confirmed.');
       remove(postId);
+      onDeleted?.();
     } catch (e) {
       Alert.alert(
         'Delete failed',

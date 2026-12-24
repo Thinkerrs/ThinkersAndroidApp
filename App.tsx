@@ -16,11 +16,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import {
-  SafeAreaProvider,
-  SafeAreaView,
-  useSafeAreaInsets,
-} from 'react-native-safe-area-context';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import Video from 'react-native-video';
 import { ProfileFields } from './src/ProfileFields';
 import { choosePhoto } from './src/profileAssets';
@@ -32,10 +28,10 @@ import {
   getPosts,
   getConnections,
   getUserTags,
-  markTagRead,
+  Member,
+  ListAction,
   UserTag,
   getSavedPosts,
-  getActionUsers,
   RemotePost,
   searchUsers,
   getNotifications,
@@ -45,14 +41,17 @@ import {
   getProfileTab,
   uploadProfileImage,
   Compliment,
-  toggleSave,
-  toggleSpread,
   toggleFollow,
   getFollowStatus,
   createPost,
-  reportPost,
-  tagPost,
 } from './src/api';
+import { Editor, ReportForm } from './src/PostForms';
+import {
+  ActionUsers,
+  TagPeople,
+  TagReadStatus,
+  publicName,
+} from './src/PostPeople';
 import { ApiError, mediaUrl } from './src/config';
 import {
   OwnerActions,
@@ -93,11 +92,12 @@ const roles: Role[] = ['Socializer', 'Researcher', 'Investor'];
 type CardPost = {
   postId?: string;
   ownerId?: string;
-  displayOwnerId?: string;
+  originalPostId?: string;
+  title: string;
+  content: string;
   name: string;
   role: Role;
   time: string;
-  text: string;
   type: 'Text' | 'Video' | 'Blog';
   postLabel: string;
   contentType?: string;
@@ -820,32 +820,7 @@ function HomeScreen({
           () => id === generation.current,
         );
         if (!response || id !== generation.current) return;
-        const cards = await Promise.all(
-          response.posts.map(async post => {
-            const card = toPostCard(post, userId);
-            if (card.originalOwnerId && !card.originalProfilePicture) {
-              try {
-                const detail = await getUserDetail(
-                  token,
-                  card.originalOwnerId,
-                  userId,
-                );
-                card.originalName = detail.user?.fullName || card.originalName;
-                card.originalProfilePicture = detail.user?.profilePicture;
-                card.originalRole = (detail.user?.user_role ||
-                  detail.user?.role ||
-                  card.originalRole) as Role;
-                card.name = card.originalName || card.name;
-                card.role = card.originalRole || card.role;
-                card.profilePicture =
-                  card.originalProfilePicture || card.profilePicture;
-              } catch {
-                /* retain API-provided details */
-              }
-            }
-            return card;
-          }),
-        );
+        const cards = response.posts.map(post => toPostCard(post, userId));
         if (id !== generation.current) return;
         activity.accept(response.fresh, userId, started);
         setCursor(response.cursor);
@@ -1054,14 +1029,14 @@ function formatPostDate(value?: string): string {
   });
 }
 
-function LinkedPostText({ text }: { text: string }) {
+function LinkedPostText({ text, title }: { text: string; title?: boolean }) {
   const [expanded, setExpanded] = useState(false);
   const isLong = text.length > 280;
   const visibleText =
     isLong && !expanded ? `${text.slice(0, 280).trimEnd()}…` : text;
   return (
     <View>
-      <Text style={styles.postText}>
+      <Text style={title ? styles.postTitle : styles.postText}>
         {visibleText
           .split(/((?:https?:\/\/|www\.)[^\s]+)/gi)
           .map((part, index) =>
@@ -1098,57 +1073,174 @@ function openExternalLink(value: string) {
 }
 
 function toPostCard(post: RemotePost, viewer: string): CardPost {
-  const role = (post.role ||
-    post.user_role ||
-    post.user?.role ||
-    'Socializer') as Role;
+  const original = post.original_user?.original_user;
   return {
     postId: post._id || post.post_id,
     ownerId: postOwnerId(post),
-    displayOwnerId:
-      post.original_user?.original_user?.user_id || postOwnerId(post),
-    name:
-      post.original_user?.original_user?.fullName ||
-      (!post.original_user?.original_user?.user_id &&
-        (post.fullName || post.user?.fullName)) ||
-      'Thinkers member',
-    role: roles.includes(
-      (post.original_user?.original_user?.user_role || role) as Role,
-    )
-      ? ((post.original_user?.original_user?.user_role || role) as Role)
-      : ('Socializer' as Role),
+    name: publicName({
+      fullName: post.fullName || post.user?.fullName,
+      username: post.username || post.user?.username,
+    }),
+    role: roleOf(
+      post.role || post.user_role || post.user?.role || post.user?.user_role,
+    ),
+    profilePicture: post.profilePicture || post.user?.profilePicture,
+    originalPostId: original?.post_id,
+    originalOwnerId: original?.user_id,
+    originalName: original ? publicName(original) : undefined,
+    originalRole: roleOf(original?.user_role || original?.role),
+    originalProfilePicture: original?.profilePicture,
     time: formatPostDate(
       post.createdAt ||
         post.CreatedTimeStamp ||
         post.created_at ||
         post.updated_at,
     ),
-    text:
-      post.content ||
-      post.text ||
-      post.title ||
-      'Shared an update with the Thinkers community.',
+    title: post.title || '',
+    content: post.content ?? post.text ?? '',
     type:
       post.type === 'Video' ? 'Video' : post.type === 'Blog' ? 'Blog' : 'Text',
     postLabel: postTypeLabel(post),
     contentType: post.contentType,
     mediaFilename: post.metadata?.media?.filename,
-    profilePicture: post.original_user?.original_user?.user_id
-      ? post.original_user.original_user.profilePicture
-      : post.profilePicture || post.user?.profilePicture,
-    originalProfilePicture: post.original_user?.original_user?.profilePicture,
-    visibility: (post as any).visibility,
-    originalOwnerId: post.original_user?.original_user?.user_id,
-    originalName: post.original_user?.original_user?.fullName,
-    originalRole: (post.original_user?.original_user?.user_role ||
-      'Socializer') as Role,
+    visibility: post.visibility,
     ...activityFor(post, viewer),
     spreads: post.numSpread || 0,
     saves: post.numSaved || 0,
-    tags: (post as any).numTags || 0,
-    spread: Boolean((post as any).isSpread),
-    saved: Boolean(post.isSaved),
+    tags: post.numTags || 0,
+    spread: !!post.isSpread,
+    saved: !!post.isSaved,
   };
+}
+
+function renderPerson(person: Member) {
+  const name = publicName(person);
+  const role = roleOf(person.user_role || person.role);
+  return (
+    <View style={styles.actionUserRow}>
+      <Avatar
+        name={name}
+        memberId={person.user_id || person._id}
+        role={role}
+        profilePicture={person.profilePicture}
+      />
+      <View style={styles.flex}>
+        <Text style={styles.postName}>{name}</Text>
+        <RoleText role={role} />
+      </View>
+    </View>
+  );
+}
+
+// Profile attribution is independent of the post ID used by the menu.
+function PostAuthor({
+  post,
+  token,
+  viewer,
+  onOpenProfile,
+}: {
+  post: CardPost;
+  token: string;
+  viewer: string;
+  onOpenProfile?: OpenProfile;
+}) {
+  const copy = !!(post.originalPostId || post.originalOwnerId);
+  const id = copy ? post.originalOwnerId : post.ownerId;
+  const request = useResource(
+    id || '',
+    async () => {
+      const detail = await getUserDetail(token, id!, viewer);
+      const actual = detail.user?._id || detail.user?.user_id;
+      return actual && actual !== id ? undefined : detail.user;
+    },
+    0,
+    !!(copy && id && !post.originalProfilePicture),
+  );
+  const detail = copy ? request.data : undefined;
+  const name = copy
+    ? post.originalName && post.originalName !== 'Thinkers member'
+      ? post.originalName
+      : publicName(detail || {})
+    : post.name;
+  const role = copy
+    ? roleOf(detail?.user_role || detail?.role || post.originalRole)
+    : post.role;
+  const picture = copy
+    ? post.originalProfilePicture || detail?.profilePicture
+    : post.profilePicture;
+  return (
+    <Pressable
+      style={[styles.postHeader, styles.postHeaderAuthor]}
+      accessibilityRole="button"
+      disabled={!id || !onOpenProfile}
+      accessibilityLabel={'View profile of ' + name}
+      onPress={() => id && onOpenProfile?.(id)}
+    >
+      <Avatar name={name} memberId={id} role={role} profilePicture={picture} />
+      <View style={styles.flex}>
+        <Text style={styles.postName}>{name}</Text>
+        <Text style={[styles.postMeta, { color: colors.roles[role] }]}>
+          {copy ? 'Original author' : 'Posted ' + post.time} ·{' '}
+          {roleInitial(role)} {role}
+        </Text>
+        <Text style={styles.postTypeLabel}>{post.postLabel}</Text>
+      </View>
+    </Pressable>
+  );
+}
+
+function PostAction({
+  label,
+  count,
+  selected,
+  busy,
+  color,
+  onPress,
+  onCount,
+  listLabel,
+}: {
+  label: string;
+  count: number;
+  selected?: boolean;
+  busy?: boolean;
+  color?: string;
+  onPress: () => void;
+  onCount?: () => void;
+  listLabel?: string;
+}) {
+  return (
+    <View style={styles.postAction}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ selected, busy: !!busy }}
+        disabled={busy}
+        accessibilityLabel={label + ' ' + count}
+        style={styles.actionLabel}
+        onPress={onPress}
+      >
+        <Text
+          style={[
+            styles.action,
+            selected && { color: color || colors.primaryDark },
+          ]}
+        >
+          {label}
+        </Text>
+      </Pressable>
+      {onCount ? (
+        <Pressable
+          style={styles.countTarget}
+          accessibilityRole="button"
+          accessibilityLabel={listLabel + ' (' + count + ')'}
+          onPress={onCount}
+        >
+          <Text style={styles.actionCount}>{count}</Text>
+        </Pressable>
+      ) : (
+        <Text style={styles.action}>{count}</Text>
+      )}
+    </View>
+  );
 }
 
 function PostCard({
@@ -1169,42 +1261,30 @@ function PostCard({
   const [local, updateLocal] = useState(post);
   const activity = useActivity();
   const updates = usePostChanges(post.postId || '');
-  const state = { ...(onUpdate ? post : local), ...updates };
+  const sourceId = post.originalPostId || post.postId || '';
+  const source = usePostChanges(sourceId);
+  const base = onUpdate ? post : local;
+  const state = {
+    ...base,
+    ...updates,
+    spread: source?.spread ?? base.spread,
+    spreads: source?.spreads ?? base.spreads,
+    title: source?.title ?? base.title,
+    content: source?.content ?? base.content,
+  };
+  const { remove } = useDeletions();
+  const copy = !!(state.originalOwnerId || state.originalPostId);
   const setState: (change: (current: CardPost) => CardPost) => void =
     onUpdate || updateLocal;
   const [imageOpen, setImageOpen] = useState(false);
-  const [actionUsersOpen, setActionUsersOpen] = useState(false);
-  useEffect(() => {
-    if (!onUpdate && post.originalOwnerId && !post.originalProfilePicture)
-      getUserDetail(token, post.originalOwnerId, userId)
-        .then(detail =>
-          setState(current => ({
-            ...current,
-            name: detail.user?.fullName || current.name,
-            profilePicture:
-              detail.user?.profilePicture || current.profilePicture,
-            role: (detail.user?.user_role ||
-              detail.user?.role ||
-              current.role) as Role,
-            originalName: detail.user?.fullName || current.originalName,
-            originalProfilePicture: detail.user?.profilePicture,
-            originalRole: (detail.user?.user_role ||
-              detail.user?.role ||
-              current.originalRole) as Role,
-          })),
-        )
-        .catch(() => undefined);
-  }, [
-    post.originalOwnerId,
-    post.originalProfilePicture,
-    token,
-    userId,
-    onUpdate,
-    setState,
-  ]);
+  const [panel, setPanel] = useState<ListAction | 'edit' | 'report' | 'tags'>();
   const [menuOpen, setMenuOpen] = useState(false);
   const [managing, setManaging] = useState(false);
-  const [tagTarget, setTagTarget] = useState('');
+  function openPanel(value: NonNullable<typeof panel>) {
+    setMenuOpen(false);
+    setPanel(value);
+  }
+  const closePanel = () => setPanel(undefined);
   const [commentOpen, setCommentOpen] = useState(false);
   const act = async (kind: 'salute' | 'hate' | 'save' | 'spread') => {
     if (!state.postId) {
@@ -1216,25 +1296,17 @@ function PostCard({
         await activity.react(token, userId, state.postId, state, kind);
         return;
       }
-      if (kind === 'save') await toggleSave(token, userId, state.postId);
-      const spreadResult =
-        kind === 'spread' ? await toggleSpread(token, state.postId) : undefined;
-      setState(current =>
-        kind === 'save'
-          ? {
-              ...current,
-              saved: !current.saved,
-              saves: Math.max(0, current.saves + (current.saved ? -1 : 1)),
-            }
-          : {
-              ...current,
-              spread: spreadResult?.spread ?? !current.spread,
-              spreads:
-                spreadResult?.numSpread ??
-                Math.max(0, current.spreads + (spreadResult?.spread ? 1 : -1)),
-            },
-      );
-      if (kind === 'spread') onChanged?.();
+      if (kind === 'save') {
+        await activity.save(
+          token,
+          userId,
+          state.postId,
+          state.saved,
+          state.saves,
+        );
+      } else if (await activity.spread(token, state.postId, sourceId, remove)) {
+        onChanged?.();
+      }
     } catch (error) {
       Alert.alert(
         'Action failed',
@@ -1246,60 +1318,46 @@ function PostCard({
     if (state.postId) setCommentOpen(open => !open);
   };
   const owner = state.ownerId === userId;
-  const report = async () => {
-    if (!state.postId) return;
-    try {
-      await reportPost(token, state.postId, 'Other');
-      setMenuOpen(false);
-      Alert.alert('Reported', 'Thank you. The post has been reported.');
-    } catch (error) {
-      Alert.alert(
-        'Report failed',
-        error instanceof Error ? error.message : 'Please try again.',
-      );
-    }
-  };
-  const tag = async () => {
-    if (!state.postId || !tagTarget.trim()) return;
-    try {
-      await tagPost(token, state.postId, tagTarget.trim(), userId);
-      setTagTarget('');
-      Alert.alert('Tagged', 'The user was tagged on this post.');
-    } catch (error) {
-      Alert.alert(
-        'Tag failed',
-        error instanceof Error ? error.message : 'Please try again.',
-      );
-    }
+  const peopleProps = {
+    token,
+    postId: state.postId || '',
+    onOpenProfile,
+    onClose: closePanel,
+    renderPerson,
   };
   return (
     <>
       <View style={styles.card}>
-        <View style={styles.postHeaderRow}>
+        {copy && (
           <Pressable
-            style={[styles.postHeader, styles.postHeaderAuthor]}
+            style={styles.sharer}
+            disabled={!state.ownerId || !onOpenProfile}
             accessibilityRole="button"
             accessibilityLabel={'View profile of ' + state.name}
-            onPress={() =>
-              state.displayOwnerId && onOpenProfile?.(state.displayOwnerId)
-            }
+            onPress={() => state.ownerId && onOpenProfile?.(state.ownerId)}
           >
             <Avatar
+              small
+              memberId={state.ownerId}
               name={state.name}
-              memberId={state.displayOwnerId}
               role={state.role}
               profilePicture={state.profilePicture}
             />
             <View style={styles.flex}>
-              <Text style={styles.postName}>{state.name}</Text>
-              <Text
-                style={[styles.postMeta, { color: colors.roles[state.role] }]}
-              >
-                Posted {state.time} · {roleInitial(state.role)} {state.role}
+              <Text style={styles.postName}>Spread by {state.name}</Text>
+              <Text style={styles.postMeta}>
+                {state.time} · {roleInitial(state.role)} {state.role}
               </Text>
-              <Text style={styles.postTypeLabel}>{state.postLabel}</Text>
             </View>
           </Pressable>
+        )}
+        <View style={styles.postHeaderRow}>
+          <PostAuthor
+            post={state}
+            token={token}
+            viewer={userId}
+            onOpenProfile={onOpenProfile}
+          />
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Post options"
@@ -1312,9 +1370,23 @@ function PostCard({
         </View>
         {menuOpen ? (
           <View style={styles.actionMenu}>
+            {owner && !copy && !!state.postId && (
+              <Pressable
+                accessibilityRole="button"
+                disabled={managing}
+                onPress={() => openPanel('edit')}
+              >
+                <Text style={styles.menuAction}>Edit post</Text>
+              </Pressable>
+            )}
             {owner ? (
               state.postId ? (
                 <OwnerActions
+                  onDeleted={
+                    copy
+                      ? () => activity.removedSpread(sourceId, state.spreads)
+                      : undefined
+                  }
                   token={token}
                   postId={state.postId}
                   visibility={state.visibility}
@@ -1328,23 +1400,32 @@ function PostCard({
                 <Text style={styles.mutedText}>Post options unavailable.</Text>
               )
             ) : (
-              <Pressable onPress={report}>
+              <Pressable
+                accessibilityRole="button"
+                disabled={!state.postId}
+                onPress={() => openPanel('report')}
+              >
                 <Text style={styles.menuAction}>Report</Text>
               </Pressable>
             )}
-            <TextInput
-              style={styles.tagInput}
-              placeholder="User ID to tag"
-              value={tagTarget}
-              onChangeText={setTagTarget}
-              placeholderTextColor="#98A2B3"
-            />
-            <Pressable disabled={managing} onPress={tag}>
+            <Pressable
+              accessibilityRole="button"
+              disabled={managing || !state.postId}
+              onPress={() => openPanel('tags')}
+            >
               <Text style={styles.menuAction}>Tag</Text>
             </Pressable>
           </View>
         ) : null}
-        <LinkedPostText text={state.text} />
+        {!!state.title && state.title !== state.content && (
+          <LinkedPostText title text={state.title} />
+        )}
+        {!!state.content && <LinkedPostText text={state.content} />}
+        {!state.title && !state.content && !state.mediaFilename && (
+          <Text style={styles.postText}>
+            Shared an update with the Thinkers community.
+          </Text>
+        )}
         {state.mediaFilename && state.contentType === 'picture' ? (
           <Pressable
             onPress={() => setImageOpen(true)}
@@ -1383,68 +1464,59 @@ function PostCard({
           </View>
         )}
         <View style={styles.actionRow}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{
-              selected: state.saluted,
-              busy: !!state.reacting,
-            }}
-            disabled={state.reacting}
-            style={styles.reactionTarget}
+          <PostAction
+            label="♡ Salute"
+            count={state.salutes}
+            selected={state.saluted}
+            color={colors.action}
+            busy={state.reacting}
             onPress={() => act('salute')}
-          >
-            <Text
-              style={[styles.action, state.saluted && { color: colors.action }]}
-            >
-              ♡ Salute {state.salutes || 0}
-            </Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{
-              selected: state.hated,
-              busy: !!state.reacting,
-            }}
-            disabled={state.reacting}
-            style={styles.reactionTarget}
+            listLabel="View Salutes"
+            onCount={() => openPanel('salute')}
+          />
+          <PostAction
+            label="☹ Hate"
+            count={state.hates}
+            selected={state.hated}
+            color={colors.danger}
+            busy={state.reacting}
             onPress={() => act('hate')}
-          >
-            <Text
-              style={[styles.action, state.hated && { color: colors.danger }]}
-            >
-              ☹ Hate {state.hates || 0}
-            </Text>
-          </Pressable>
+            listLabel="View Hates"
+            onCount={() => openPanel('hate')}
+          />
           <Pressable
             accessibilityRole="button"
             accessibilityState={{ expanded: commentOpen }}
+            style={styles.postAction}
             onPress={toggleComments}
-            style={styles.reactionTarget}
           >
             <Text style={styles.action}>◌ Compliment {state.compliments}</Text>
           </Pressable>
-          <View style={[styles.spreadAction]}>
-            <Pressable onPress={() => act('spread')}>
-              <Text
-                style={[
-                  styles.action,
-                  state.spread && { color: colors.primary },
-                ]}
-              >
-                ↗ Spread
-              </Text>
-            </Pressable>
-            <Pressable onPress={() => setActionUsersOpen(true)}>
-              <Text style={styles.actionCount}>{state.spreads || 0}</Text>
-            </Pressable>
-          </View>
-          <Pressable onPress={() => act('save')}>
-            <Text
-              style={[styles.action, state.saved && { color: colors.primary }]}
-            >
-              ▱ Save {state.saves || 0}
-            </Text>
-          </Pressable>
+          <PostAction
+            label="↗ Spread"
+            count={state.spreads}
+            selected={state.spread}
+            busy={source?.spreading}
+            onPress={() => act('spread')}
+            listLabel="View Spreads"
+            onCount={() => openPanel('spread')}
+          />
+          <PostAction
+            label="▱ Save"
+            count={state.saves}
+            selected={state.saved}
+            busy={state.saving}
+            onPress={() => act('save')}
+            listLabel="View Saves"
+            onCount={owner ? () => openPanel('saved') : undefined}
+          />
+          <PostAction
+            label="Tag"
+            count={state.tags}
+            onPress={() => openPanel('tags')}
+            listLabel="View tags"
+            onCount={() => openPanel('tags')}
+          />
         </View>
         {commentOpen && state.postId && (
           <Compliments
@@ -1457,14 +1529,30 @@ function PostCard({
           />
         )}
       </View>
-      <ActionUsersModal
-        visible={actionUsersOpen}
-        postId={state.postId}
-        token={token}
-        action="spread"
-        onClose={() => setActionUsersOpen(false)}
-        onOpenProfile={onOpenProfile}
-      />
+      {!!state.postId && panel === 'edit' && owner && !copy && (
+        <Editor
+          token={token}
+          postId={state.postId}
+          title={state.title}
+          content={state.content}
+          hasMedia={!!state.mediaFilename}
+          onClose={closePanel}
+        />
+      )}
+      {!!state.postId && panel === 'report' && !owner && (
+        <ReportForm token={token} postId={state.postId} onClose={closePanel} />
+      )}
+      {!!state.postId && panel === 'tags' && (
+        <TagPeople {...peopleProps} viewerId={userId} />
+      )}
+      {!!state.postId &&
+        panel &&
+        (panel === 'salute' ||
+          panel === 'hate' ||
+          panel === 'spread' ||
+          (panel === 'saved' && owner)) && (
+          <ActionUsers key={panel} {...peopleProps} action={panel} />
+        )}
       <MediaViewer
         visible={imageOpen}
         uri={state.mediaFilename ? mediaUrl(state.mediaFilename) : ''}
@@ -2978,25 +3066,6 @@ function TagRow({
   const id = person?._id;
   const fullName = person?.fullName || 'Thinkers member';
   const role = roleOf(person?.role);
-  const [read, setRead] = useRouteState('read-' + tag._id, !!tag.isRead);
-  const [busy, setBusy] = useState(false);
-  const pending = useRef(false);
-  async function markRead() {
-    if (!owner || !received || pending.current || read) return;
-    pending.current = true;
-    setBusy(true);
-    try {
-      const result = await markTagRead(token, viewerId, tag._id);
-      if (result?.status !== 'success')
-        throw new Error('Could not confirm this update.');
-      setRead(true);
-    } catch {
-      Alert.alert('Unable to mark as read', 'Please try again.');
-    } finally {
-      pending.current = false;
-      setBusy(false);
-    }
-  }
   return (
     <View style={styles.card}>
       <Pressable
@@ -3033,17 +3102,7 @@ function TagRow({
           />
         )}
       {received && owner && (
-        <Text style={styles.mutedText}>{read ? 'Read' : 'Unread'}</Text>
-      )}
-      {received && owner && !read && (
-        <Pressable
-          accessibilityRole="button"
-          disabled={busy}
-          onPress={markRead}
-          style={styles.secondaryButton}
-        >
-          <Text style={styles.secondaryButtonText}>Mark as read</Text>
-        </Pressable>
+        <TagReadStatus tag={tag} viewerId={viewerId} token={token} />
       )}
     </View>
   );
@@ -3106,108 +3165,6 @@ function LiveBlogScreen(props: ListProps) {
     />
   );
 }
-function publicName(user: { fullName?: string; username?: string }) {
-  return user.fullName && user.fullName !== user.username
-    ? user.fullName
-    : 'Thinkers member';
-}
-function ActionUsersModal({
-  visible,
-  postId,
-  token,
-  action,
-  onClose,
-  onOpenProfile,
-}: {
-  visible: boolean;
-  postId?: string;
-  token: string;
-  action: 'spread' | 'salute' | 'hate' | 'saved';
-  onClose: () => void;
-  onOpenProfile?: (id: string) => void;
-}) {
-  const request = useResource(
-    postId + '/' + action,
-    async () => (await getActionUsers(token, postId!, action)).users,
-    0,
-    visible && !!postId,
-  );
-  const users = request.data || [];
-  const insets = useSafeAreaInsets();
-  return (
-    <Modal
-      visible={visible}
-      transparent
-      animationType="slide"
-      onRequestClose={onClose}
-    >
-      <View style={styles.actionUsersBackdrop}>
-        <View
-          style={[
-            styles.actionUsersPanel,
-            { paddingBottom: insets.bottom + 18 },
-          ]}
-        >
-          <View style={styles.actionUsersHeader}>
-            <Text style={styles.sectionTitle}>
-              People who{' '}
-              {action === 'spread'
-                ? 'spread'
-                : action === 'salute'
-                ? 'saluted'
-                : action === 'hate'
-                ? 'hated'
-                : 'saved'}{' '}
-              this post
-            </Text>
-            <Pressable
-              style={styles.actionUsersClose}
-              onPress={onClose}
-              accessibilityRole="button"
-              accessibilityLabel="Close spread users"
-            >
-              <Text style={styles.actionUsersCloseText}>×</Text>
-            </Pressable>
-          </View>
-          <RequestState state={request} subject="people" />
-          {request.data?.length === 0 && (
-            <Text style={styles.mutedText}>No people to show.</Text>
-          )}
-          <ScrollView>
-            {users.map(user => (
-              <Pressable
-                key={user.user_id}
-                accessibilityLabel={'View profile of ' + publicName(user)}
-                style={styles.actionUserRow}
-                onPress={() => {
-                  onClose();
-                  onOpenProfile?.(user.user_id);
-                }}
-              >
-                <Avatar
-                  memberId={user.user_id}
-                  name={publicName(user)}
-                  role={(user.user_role || user.role || 'Socializer') as Role}
-                  profilePicture={user.profilePicture}
-                />
-                <View>
-                  <Text style={styles.postName}>{publicName(user)}</Text>
-                  <Text style={styles.mutedText}>
-                    {roleInitial(
-                      (user.user_role || user.role || 'Socializer') as Role,
-                    )}{' '}
-                    · {user.user_role || user.role || 'Socializer'}
-                  </Text>
-                </View>
-              </Pressable>
-            ))}
-          </ScrollView>
-        </View>
-      </View>
-    </Modal>
-  );
-}
-
 function MediaViewer({
   visible,
   uri,
@@ -3321,7 +3278,11 @@ function RolePill({role, active, onPress}: {role: Role; active: boolean; onPress
 function Field({label, value, onChangeText, placeholder, secureTextEntry, keyboardType}: {label: string; value: string; onChangeText: (value: string) => void; placeholder: string; secureTextEntry?: boolean; keyboardType?: 'default' | 'email-address'}) { return <View><Text style={styles.fieldLabel}>{label}</Text><TextInput style={styles.input} value={value} onChangeText={onChangeText} placeholder={placeholder} placeholderTextColor="#98A2B3" secureTextEntry={secureTextEntry} keyboardType={keyboardType} autoCapitalize="none" /></View>; }
 
 const styles = StyleSheet.create({
-  reactionTarget: {minHeight: 44, justifyContent: 'center'},
+  sharer:{flexDirection:'row',alignItems:'center',gap:6,paddingBottom:9,marginBottom:10,borderBottomWidth:1,borderBottomColor:colors.border},
+  postTitle:{fontSize:16,fontWeight:'700',color:colors.navy,marginBottom:6},
+  postAction:{flexDirection:'row',alignItems:'center',minHeight:44,flexBasis:'32%',minWidth:91,justifyContent:'center',flexGrow:1},
+  actionLabel:{minHeight:44,justifyContent:'center',flexShrink:1,paddingHorizontal:3},
+  countTarget:{minHeight:44,minWidth:32,justifyContent:'center',alignItems:'center'},
   complimentComposer: {marginTop: 12},
   complimentButtons: {flexDirection:'row',alignItems:'center',justifyContent:'flex-end',columnGap:14},
   replyButton: {minHeight:44,justifyContent:'center',alignSelf:'flex-start'},
@@ -3337,18 +3298,18 @@ const styles = StyleSheet.create({
 
   profileFieldImage: {width: 180, height: 120, borderRadius: 10, backgroundColor: '#EEF0F6', marginVertical: 6},
   profileTabsTitle: {fontSize: 16, fontWeight: '900', color: colors.navy, marginBottom: 3}, profileTabsHint: {fontSize: 11, color: colors.muted, marginBottom: 8},
-  actionMenu: {backgroundColor: colors.background, borderRadius: 10, padding: 10, marginBottom: 10, borderWidth: 1, borderColor: colors.border}, menuAction: {fontSize: 13, color: colors.primary, fontWeight: '800', paddingVertical: 8}, tagInput: {backgroundColor: colors.surface, borderRadius: 8, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 10, height: 40, color: colors.text, marginTop: 6},
+  actionMenu: {backgroundColor: colors.background, borderRadius: 10, padding: 10, marginBottom: 10, borderWidth: 1, borderColor: colors.border}, menuAction: {fontSize: 13, color: colors.primary, fontWeight: '800', paddingVertical: 8},
   safeArea: {flex: 1, backgroundColor: colors.background}, appRoot: {flex: 1, backgroundColor: colors.background}, content: {flex: 1}, flex: {flex: 1}, loadingScreen: {flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24}, loadingIndicator: {marginVertical: 18},
   header: {height: 68, backgroundColor: colors.primary, paddingHorizontal: 18, flexDirection: 'row', alignItems: 'center', gap: 14}, headerBrand: {fontSize: 21, fontWeight: '800', color: colors.surface}, headerRole: {fontSize: 11, fontWeight: '700', marginTop: 2}, headerIcon: {fontSize: 25, color: colors.surface}, headerActions: {marginLeft: 'auto', flexDirection: 'row', gap: 18},
   contentType: {paddingHorizontal: 14, paddingVertical: 10, borderRadius: 10, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border}, contentTypeActive: {backgroundColor: colors.primary, borderColor: colors.primary}, contentTypeText: {color: colors.text, fontWeight: '700', fontSize: 12}, contentTypeTextActive: {color: colors.surface, fontWeight: '700', fontSize: 12},
   screenPad: {padding: 18, paddingBottom: 28}, eyebrow: {fontSize: 11, fontWeight: '800', letterSpacing: 1, color: colors.muted}, screenHeading: {fontSize: 25, fontWeight: '800', color: colors.navy, marginTop: 4}, screenSubheading: {fontSize: 14, color: colors.muted, lineHeight: 20, marginTop: 6, marginBottom: 16}, sectionTitle: {fontSize: 18, fontWeight: '800', color: colors.navy, marginTop: 20, marginBottom: 10}, sectionHint: {fontSize: 12, color: colors.muted, marginBottom: 12}, greetingRow: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16}, roleBadge: {paddingHorizontal: 10, paddingVertical: 7, borderRadius: 99}, roleBadgeText: {fontSize: 12, fontWeight: '800'},
   createPrompt: {backgroundColor: colors.surface, borderRadius: 16, padding: 12, flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderColor: colors.border, marginBottom: 16}, avatar: {width: 38, height: 38, borderRadius: 19, backgroundColor: '#E9ECFF', justifyContent: 'center', alignItems: 'center', marginRight: 10}, avatarImage: {width: '100%', height: '100%', borderRadius: 19}, avatarImageSmall: {width: '100%', height: '100%', borderRadius: 22}, avatarText: {fontSize: 16, color: colors.primary, fontWeight: '800'}, promptText: {flex: 1, color: colors.muted, fontSize: 13}, addText: {fontSize: 25, color: colors.primary}, tabRow: {flexDirection: 'row', gap: 7, marginBottom: 8}, feedTab: {paddingHorizontal: 10, paddingVertical: 8, borderRadius: 10, backgroundColor: '#EEF0F6'}, feedTabActive: {backgroundColor: colors.primary}, feedTabText: {fontSize: 11, color: colors.text, fontWeight: '700'}, feedTabTextActive: {color: colors.surface},
-  card: {backgroundColor: colors.surface, borderRadius: 16, padding: 14, marginBottom: 12, borderWidth: 1, borderColor: colors.border}, postHeaderRow: {flexDirection: 'row', alignItems: 'center', marginBottom: 10}, postHeader: {flexDirection: 'row', alignItems: 'center'}, postHeaderAuthor: {flex: 1, minWidth: 0}, postName: {fontSize: 14, fontWeight: '800', color: colors.navy}, postMeta: {fontSize: 11, color: colors.muted, marginTop: 3}, postTypeLabel: {fontSize: 11, color: colors.primary, fontWeight: '800', marginTop: 3}, moreButton: {marginLeft: 6, paddingHorizontal: 2, paddingVertical: 4, width: 30, alignItems: 'center', justifyContent: 'center'}, more: {color: colors.muted, fontWeight: '800', letterSpacing: 1}, postText: {fontSize: 14, color: colors.text, lineHeight: 20}, postLink: {color: colors.primary, textDecorationLine: 'underline'}, readMore: {color: colors.primary, fontWeight: '800', fontSize: 12, marginTop: 6}, actionRow: {flexDirection: 'row', alignItems:'center',flexWrap:'wrap',columnGap:10,justifyContent: 'space-between', marginTop: 14, paddingTop: 4, borderTopWidth: 1, borderTopColor: '#F0F1F4'}, action: {fontSize: 12, color: colors.muted, fontWeight: '700'}, commentBox: {marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: colors.border}, commentInput: {backgroundColor: colors.background, borderRadius: 10, paddingHorizontal: 12, minHeight: 42, color: colors.text}, commentButton: {alignSelf: 'flex-end', backgroundColor: colors.primary, borderRadius: 9, paddingHorizontal: 16, paddingVertical: 9, marginTop: 7}, commentButtonText: {color: colors.surface, fontWeight: '800'}, commentText: {fontSize: 12, color: colors.text, lineHeight: 17, marginTop: 9}, commentAuthor: {fontWeight: '800', color: colors.navy}, profileDataCard: {backgroundColor: colors.surface, borderRadius: 16, borderWidth: 1, borderColor: colors.border, padding: 14, marginTop: 14}, profileDataRow: {flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: colors.border}, profileDataLabel: {fontSize: 12, color: colors.muted, fontWeight: '700'}, profileDataValue: {fontSize: 12, color: colors.text, maxWidth: '58%', textAlign: 'right'}, profileDataValueWide: {fontSize: 13, color: colors.text, lineHeight: 19}, profileTabsCard: {backgroundColor: colors.surface, borderRadius: 16, borderWidth: 1, borderColor: colors.border, padding: 12, marginTop: 14}, profileTabRow: {gap: 8, paddingVertical: 4}, profileTabButton: {paddingHorizontal: 12, paddingVertical: 9, borderRadius: 10, backgroundColor: '#EEF0F6'}, profileTabButtonActive: {backgroundColor: colors.primary}, profileTabButtonText: {fontSize: 11, color: colors.text, fontWeight: '700'}, profileTabButtonTextActive: {color: colors.surface}, profileTabLoader: {marginVertical: 22}, profileTabData: {marginTop: 10}, profileFieldBlock: {paddingVertical: 9, borderBottomWidth: 1, borderBottomColor: colors.border}, profileFieldInput: {backgroundColor: colors.background, borderRadius: 9, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 10, minHeight: 42, marginTop: 5, color: colors.text}, editProfileImage: {alignItems: 'center', marginVertical: 10}, mediaPlaceholder: {height: 130, backgroundColor: '#DDE5F8', borderRadius: 12, justifyContent: 'center', alignItems: 'center', marginTop: 12}, remoteImage: {width: '100%', height: 220, borderRadius: 12, marginTop: 12, backgroundColor: '#EEF0F6'}, mediaViewer: {flex: 1, backgroundColor: 'rgba(0,0,0,0.96)'}, mediaViewerScroll: {flexGrow: 1, justifyContent: 'center', alignItems: 'center'}, mediaViewerImage: {width: 360, height: 520}, mediaViewerClose: {position: 'absolute', zIndex: 2, top: 18, right: 18, width: 44, height: 44, borderRadius: 22, backgroundColor: 'rgba(255,255,255,0.18)', alignItems: 'center', justifyContent: 'center'}, mediaViewerCloseText: {fontSize: 32, lineHeight: 36, color: colors.surface, fontWeight: '300'}, zoomControls: {position: 'absolute', bottom: 24, alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: 'rgba(255,255,255,0.14)', borderRadius: 24, padding: 6}, zoomButton: {width: 38, height: 38, borderRadius: 19, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center'}, zoomButtonText: {fontSize: 24, lineHeight: 27, color: colors.navy}, zoomLabel: {minWidth: 48, textAlign: 'center', color: colors.surface, fontWeight: '800'}, zoomReset: {paddingHorizontal: 10, paddingVertical: 9}, zoomResetText: {color: colors.surface, fontWeight: '800'}, remoteVideo: {width: '100%', height: 220, borderRadius: 12, marginTop: 12, backgroundColor: '#101828'}, audioPlayer: {width: '100%', height: 64, marginTop: 12, backgroundColor: '#EEF0F6'}, videoLarge: {height: 190, backgroundColor: '#CBD5F4', borderRadius: 16, justifyContent: 'center', alignItems: 'center', marginVertical: 14}, playCircle: {fontSize: 34, color: colors.primary}, mediaText: {fontSize: 12, color: colors.navy, fontWeight: '800', marginTop: 6}, blogPreview: {backgroundColor: '#FFF6E9', padding: 12, borderRadius: 12, marginTop: 12}, blogTitle: {fontSize: 14, color: colors.navy, fontWeight: '800'}, blogText: {fontSize: 12, color: colors.muted, marginTop: 4},
+  card: {backgroundColor: colors.surface, borderRadius: 16, padding: 14, marginBottom: 12, borderWidth: 1, borderColor: colors.border}, postHeaderRow: {flexDirection: 'row', alignItems: 'center', marginBottom: 10}, postHeader: {flexDirection: 'row', alignItems: 'center'}, postHeaderAuthor: {flex: 1, minWidth: 0}, postName: {fontSize: 14, fontWeight: '800', color: colors.navy}, postMeta: {fontSize: 11, color: colors.muted, marginTop: 3}, postTypeLabel: {fontSize: 11, color: colors.primary, fontWeight: '800', marginTop: 3}, moreButton: {marginLeft: 6, paddingHorizontal: 2, paddingVertical: 4, width: 30, alignItems: 'center', justifyContent: 'center'}, more: {color: colors.muted, fontWeight: '800', letterSpacing: 1}, postText: {fontSize: 14, color: colors.text, lineHeight: 20}, postLink: {color: colors.primary, textDecorationLine: 'underline'}, readMore: {color: colors.primary, fontWeight: '800', fontSize: 12, marginTop: 6}, actionRow: {flexDirection: 'row', alignItems:'center',flexWrap:'wrap',columnGap:2,justifyContent: 'space-between', marginTop: 14, paddingTop: 4, borderTopWidth: 1, borderTopColor: '#F0F1F4'}, action: {fontSize: 12, color: colors.muted, fontWeight: '700'}, commentBox: {marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: colors.border}, commentInput: {backgroundColor: colors.background, borderRadius: 10, paddingHorizontal: 12, minHeight: 42, color: colors.text}, commentButton: {alignSelf: 'flex-end', backgroundColor: colors.primary, borderRadius: 9, paddingHorizontal: 16, paddingVertical: 9, marginTop: 7}, commentButtonText: {color: colors.surface, fontWeight: '800'}, commentText: {fontSize: 12, color: colors.text, lineHeight: 17, marginTop: 9}, commentAuthor: {fontWeight: '800', color: colors.navy}, profileDataCard: {backgroundColor: colors.surface, borderRadius: 16, borderWidth: 1, borderColor: colors.border, padding: 14, marginTop: 14}, profileDataRow: {flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: colors.border}, profileDataLabel: {fontSize: 12, color: colors.muted, fontWeight: '700'}, profileDataValue: {fontSize: 12, color: colors.text, maxWidth: '58%', textAlign: 'right'}, profileDataValueWide: {fontSize: 13, color: colors.text, lineHeight: 19}, profileTabsCard: {backgroundColor: colors.surface, borderRadius: 16, borderWidth: 1, borderColor: colors.border, padding: 12, marginTop: 14}, profileTabRow: {gap: 8, paddingVertical: 4}, profileTabButton: {paddingHorizontal: 12, paddingVertical: 9, borderRadius: 10, backgroundColor: '#EEF0F6'}, profileTabButtonActive: {backgroundColor: colors.primary}, profileTabButtonText: {fontSize: 11, color: colors.text, fontWeight: '700'}, profileTabButtonTextActive: {color: colors.surface}, profileTabLoader: {marginVertical: 22}, profileTabData: {marginTop: 10}, profileFieldBlock: {paddingVertical: 9, borderBottomWidth: 1, borderBottomColor: colors.border}, profileFieldInput: {backgroundColor: colors.background, borderRadius: 9, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 10, minHeight: 42, marginTop: 5, color: colors.text}, editProfileImage: {alignItems: 'center', marginVertical: 10}, mediaPlaceholder: {height: 130, backgroundColor: '#DDE5F8', borderRadius: 12, justifyContent: 'center', alignItems: 'center', marginTop: 12}, remoteImage: {width: '100%', height: 220, borderRadius: 12, marginTop: 12, backgroundColor: '#EEF0F6'}, mediaViewer: {flex: 1, backgroundColor: 'rgba(0,0,0,0.96)'}, mediaViewerScroll: {flexGrow: 1, justifyContent: 'center', alignItems: 'center'}, mediaViewerImage: {width: 360, height: 520}, mediaViewerClose: {position: 'absolute', zIndex: 2, top: 18, right: 18, width: 44, height: 44, borderRadius: 22, backgroundColor: 'rgba(255,255,255,0.18)', alignItems: 'center', justifyContent: 'center'}, mediaViewerCloseText: {fontSize: 32, lineHeight: 36, color: colors.surface, fontWeight: '300'}, zoomControls: {position: 'absolute', bottom: 24, alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: 'rgba(255,255,255,0.14)', borderRadius: 24, padding: 6}, zoomButton: {width: 38, height: 38, borderRadius: 19, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center'}, zoomButtonText: {fontSize: 24, lineHeight: 27, color: colors.navy}, zoomLabel: {minWidth: 48, textAlign: 'center', color: colors.surface, fontWeight: '800'}, zoomReset: {paddingHorizontal: 10, paddingVertical: 9}, zoomResetText: {color: colors.surface, fontWeight: '800'}, remoteVideo: {width: '100%', height: 220, borderRadius: 12, marginTop: 12, backgroundColor: '#101828'}, audioPlayer: {width: '100%', height: 64, marginTop: 12, backgroundColor: '#EEF0F6'}, videoLarge: {height: 190, backgroundColor: '#CBD5F4', borderRadius: 16, justifyContent: 'center', alignItems: 'center', marginVertical: 14}, playCircle: {fontSize: 34, color: colors.primary}, mediaText: {fontSize: 12, color: colors.navy, fontWeight: '800', marginTop: 6}, blogPreview: {backgroundColor: '#FFF6E9', padding: 12, borderRadius: 12, marginTop: 12}, blogTitle: {fontSize: 14, color: colors.navy, fontWeight: '800'}, blogText: {fontSize: 12, color: colors.muted, marginTop: 4},
   searchInput: {backgroundColor: colors.surface, borderRadius: 12, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 14, height: 46, color: colors.text, marginBottom: 18}, input: {backgroundColor: colors.surface, borderRadius: 12, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 13, minHeight: 46, color: colors.text, marginBottom: 14}, multiline: {minHeight: 120, paddingTop: 12}, fieldLabel: {fontSize: 12, fontWeight: '800', color: colors.navy, marginBottom: 7, marginTop: 8}, chipRow: {flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10}, chip: {backgroundColor: '#EEF0F6', borderRadius: 99, paddingHorizontal: 11, paddingVertical: 8, fontSize: 11, color: colors.text, fontWeight: '700'}, filterCard: {backgroundColor: colors.surface, borderRadius: 14, borderWidth: 1, borderColor: colors.border, padding: 13, gap: 13}, filterText: {fontSize: 13, color: colors.text}, buttonRow: {flexDirection: 'row', gap: 10, marginTop: 8}, primaryButtonSmall: {flex: 1, backgroundColor: colors.action, paddingVertical: 14, borderRadius: 12, alignItems: 'center'}, secondaryButton: {borderWidth: 1, borderColor: colors.primary, paddingVertical: 13, borderRadius: 12, alignItems: 'center', paddingHorizontal: 20}, secondaryButtonText: {color: colors.primary, fontWeight: '800'}, infoBox: {backgroundColor: '#E8F2FF', padding: 12, borderRadius: 12, marginBottom: 8}, infoText: {fontSize: 12, color: colors.navy, lineHeight: 18},
   groupTitle: {fontSize: 13, fontWeight: '800', color: colors.navy, paddingVertical: 10}, messageRow: {backgroundColor: colors.surface, borderRadius: 14, padding: 12, flexDirection: 'row', alignItems: 'center', marginBottom: 8, borderWidth: 1, borderColor: colors.border}, onlineDot: {position: 'absolute', width: 10, height: 10, borderRadius: 5, backgroundColor: colors.success, bottom: 0, right: 1, borderWidth: 2, borderColor: colors.surface}, mutedText: {fontSize: 12, color: colors.muted, lineHeight: 18}, composer: {paddingVertical: 10, backgroundColor: colors.surface, flexDirection: 'row', alignItems: 'center'}, composerInput: {flex: 1, backgroundColor: colors.background, borderRadius: 22, paddingHorizontal: 15, height: 44, color: colors.text}, sendButton: {width: 42, height: 42, borderRadius: 21, backgroundColor: colors.primary, justifyContent: 'center', alignItems: 'center', marginLeft: 8}, sendText: {color: colors.surface, fontSize: 18},
   notificationRow: {backgroundColor: colors.surface, borderRadius: 14, padding: 13, flexDirection: 'row', alignItems: 'center', marginBottom: 8, borderWidth: 1, borderColor: colors.border}, notificationIcon: {fontSize: 22, color: colors.primary, marginRight: 12}, unreadDot: {width: 8, height: 8, borderRadius: 4, backgroundColor: colors.action}, emptyState: {padding: 26, alignItems: 'center', justifyContent: 'center', flex: 1}, emptyTitle: {fontSize: 18, fontWeight: '800', color: colors.navy, marginBottom: 6},
   profileHero: {backgroundColor: colors.surface, borderRadius: 18, alignItems: 'center', padding: 20, borderWidth: 1, borderColor: colors.border}, profileAvatar: {width: 88, height: 88, borderRadius: 44, borderWidth: 4, backgroundColor: '#EEF0FF', justifyContent: 'center', alignItems: 'center', marginBottom: 10}, profileAvatarImage: {width: '100%', height: '100%', borderRadius: 44}, profileAvatarText: {fontSize: 32, color: colors.primary, fontWeight: '800'}, profileGrid: {flexDirection: 'row', flexWrap: 'wrap', gap: 9}, profileItem: {width: '48%', backgroundColor: colors.surface, borderRadius: 14, padding: 13, borderWidth: 1, borderColor: colors.border}, profileItemIcon: {fontSize: 20, color: colors.primary}, profileItemText: {fontSize: 13, color: colors.navy, fontWeight: '800', marginTop: 5, marginBottom: 3}, upgradeCard: {backgroundColor: '#E9ECFF', padding: 16, borderRadius: 16, marginTop: 16, marginBottom: 14}, upgradeTitle: {fontSize: 16, color: colors.primaryDark, fontWeight: '800', marginBottom: 4}, mediaGrid: {flexDirection: 'row', flexWrap: 'wrap', gap: 10}, mediaTile: {width: '48%', backgroundColor: colors.surface, borderRadius: 14, padding: 18, borderWidth: 1, borderColor: colors.border, minHeight: 130}, mediaTileIcon: {fontSize: 30, color: colors.primary, marginBottom: 14},
-  loadMoreButton: {alignSelf: 'center', backgroundColor: colors.primary, borderRadius: 12, paddingHorizontal: 24, paddingVertical: 12, marginVertical: 10}, loadMoreText: {color: colors.surface, fontWeight: '800'}, spreadAction: {flexDirection: 'row', alignItems: 'center', gap: 3}, actionCount: {fontSize: 12, color: colors.primary, fontWeight: '800', paddingHorizontal: 3}, actionUsersBackdrop: {flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end'}, actionUsersPanel: {maxHeight: '72%', backgroundColor: colors.surface, borderTopLeftRadius: 22, borderTopRightRadius: 22, padding: 18}, actionUsersHeader: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'}, actionUsersClose: {width: 38, height: 38, borderRadius: 19, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center'}, actionUsersCloseText: {fontSize: 28, lineHeight: 31, color: colors.surface, fontWeight: '300'}, actionUserRow: {flexDirection: 'row', alignItems: 'center', paddingVertical: 11, borderBottomWidth: 1, borderBottomColor: colors.border},
+  loadMoreButton: {alignSelf: 'center', backgroundColor: colors.primary, borderRadius: 12, paddingHorizontal: 24, paddingVertical: 12, marginVertical: 10}, loadMoreText: {color: colors.surface, fontWeight: '800'}, actionCount: {fontSize: 12, color: colors.primary, fontWeight: '800', paddingHorizontal: 3}, actionUserRow: {flexDirection: 'row', alignItems: 'center', paddingVertical: 11, borderBottomWidth: 1, borderBottomColor: colors.border},
   bottomNav: {height: 70, borderTopWidth: 1, borderTopColor: colors.border, backgroundColor: colors.surface, flexDirection: 'row', justifyContent: 'space-around', alignItems: 'center'}, bottomItem: {alignItems: 'center', minWidth: 45}, bottomIcon: {fontSize: 20, color: colors.muted, marginBottom: 3}, bottomLabel: {fontSize: 10, color: colors.muted, fontWeight: '700'}, bottomActive: {color: colors.primary, fontWeight: '900'},
   drawerOverlay: {position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, flexDirection: 'row', zIndex: 20}, drawerScrim: {flex: 1, backgroundColor: 'rgba(0,0,0,0.35)'}, drawer: {width: '82%', backgroundColor: colors.surface, paddingTop: 24, paddingHorizontal: 16, elevation: 8}, drawerHeader: {flexDirection: 'row', alignItems: 'center', paddingBottom: 18, borderBottomWidth: 1, borderBottomColor: colors.border, marginBottom: 8}, profileAvatarSmall: {width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', marginRight: 10}, drawerTitle: {fontSize: 18, fontWeight: '800', color: colors.navy}, drawerRole: {fontSize: 11, fontWeight: '800', marginTop: 2}, close: {fontSize: 26, color: colors.muted, marginLeft: 'auto'}, drawerItem: {flexDirection: 'row', alignItems: 'center', paddingVertical: 13, paddingHorizontal: 10, borderRadius: 10}, drawerItemActive: {backgroundColor: '#EEF0FF'}, drawerIcon: {width: 28, fontSize: 19, color: colors.primary}, drawerLabel: {fontSize: 14, color: colors.navy, fontWeight: '700'},
   authRoot: {flex: 1, backgroundColor: colors.background}, authScroll: {padding: 22, paddingTop: 42, alignItems: 'stretch'}, logoImage: {alignSelf: 'center', width: 190, height: 82, marginBottom: 8}, brand: {fontSize: 30, color: colors.navy, fontWeight: '900', textAlign: 'center', marginTop: 4}, authWelcome: {fontSize: 14, color: colors.muted, textAlign: 'center', marginTop: 6, marginBottom: 22}, authCard: {backgroundColor: colors.surface, borderRadius: 20, padding: 18, borderWidth: 1, borderColor: colors.border}, title: {fontSize: 24, color: colors.navy, fontWeight: '800', marginBottom: 10}, primaryButton: {backgroundColor: colors.action, borderRadius: 12, paddingVertical: 14, alignItems: 'center', marginTop: 6, marginBottom: 10}, buttonDisabled: {opacity: 0.65}, primaryButtonText: {color: colors.surface, fontSize: 14, fontWeight: '800'}, linkText: {color: colors.primary, fontWeight: '800', textAlign: 'center', paddingVertical: 8}, switchText: {color: colors.navy, textAlign: 'center', fontWeight: '700', marginTop: 10}, roleRow: {flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 4}, rolePill: {borderWidth: 1, borderColor: colors.border, borderRadius: 99, paddingHorizontal: 11, paddingVertical: 9, backgroundColor: colors.surface}, rolePillText: {fontSize: 11, color: colors.text, fontWeight: '700'}, roleDescription: {fontSize: 12, color: colors.muted, lineHeight: 18, marginBottom: 6}, authFooter: {fontSize: 11, color: colors.muted, textAlign: 'center', marginTop: 18},

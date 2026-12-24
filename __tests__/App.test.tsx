@@ -2492,3 +2492,525 @@ describe('Phase 2C compliments and replies', () => {
     ]);
   });
 });
+
+describe('Phase 2D Spread and ownership', () => {
+  const alex = {
+    user_id: 'alex',
+    fullName: 'Alex',
+    user_role: 'Researcher',
+    username: 'private-alex',
+  };
+  const blair = {
+    user_id: 'blair',
+    fullName: 'Blair',
+    user_role: 'Investor',
+    profilePicture: 'blair.jpg',
+    username: 'private-blair',
+  };
+  const share = {
+    ...post,
+    ...blair,
+    _id: 'copy',
+    original_user: { original_user: { ...alex, post_id: 'original' } },
+  };
+  beforeEach(() => {
+    routes['GET /api/post'] = () => response({ posts: [share] });
+    routes['GET /api/userdetail'] = (_, path) =>
+      response({
+        user: path.includes('alex')
+          ? { ...alex, profilePicture: 'alex.jpg' }
+          : path.includes('blair')
+          ? blair
+          : overview,
+      });
+    routes['POST /api/profile'] = body =>
+      body.user_id === 'me'
+        ? section(body.tab, overview)
+        : response({
+            status: 'success',
+            isOwner: false,
+            tab: body.tab,
+            data: body.user_id === 'alex' ? alex : blair,
+          });
+    routes['GET /api/follow/isFollowing'] = () =>
+      response({ isFollowing: false });
+  });
+  test('author and sharer have separate pictures, roles, profile links and visitor options', async () => {
+    await start();
+    expect(contents()).toContain('Spread by Blair');
+    expect(contents()).toContain('Original author');
+    expect(contents()).toContain('R Researcher');
+    expect(contents()).toContain('I Investor');
+    expect(contents()).not.toContain('private-');
+    for (const name of ['Alex', 'Blair']) {
+      const uri = button('View profile of ' + name).findByType(Image).props
+        .source.uri;
+      expect(uri).toContain('/uploads/' + name.toLowerCase() + '.jpg');
+      await press('View profile of ' + name);
+      expect(contents()).toContain(name + "'s profile");
+      await press('Go back');
+    }
+    await press('Post options');
+    expect(contents()).toContain('Report');
+    expect(contents()).not.toContain('Edit post');
+    expect(contents()).not.toContain('Edit Visibility');
+  });
+  test('missing original photo never substitutes the sharer, even when hydration fails', async () => {
+    routes['GET /api/userdetail'] = () => response({}, 503);
+    await start();
+    expect(button('View profile of Alex').findAllByType(Image)).toHaveLength(0);
+    expect(
+      button('View profile of Blair').findByType(Image).props.source.uri,
+    ).toContain('blair.jpg');
+  });
+  test('mismatched profile details cannot replace the original author’s picture', async () => {
+    routes['GET /api/userdetail'] = () => response({ user: blair });
+    await start();
+    expect(button('View profile of Alex').findAllByType(Image)).toHaveLength(0);
+    expect(
+      button('View profile of Blair').findByType(Image).props.source.uri,
+    ).toContain('blair.jpg');
+  });
+  test('my Spread permits audience changes and removal, without source editing', async () => {
+    routes['GET /api/post'] = () =>
+      response({
+        posts: [
+          { ...share, user_id: 'me', fullName: 'Tester', visibility: 'Lock' },
+        ],
+      });
+    await start();
+    await press('Post options');
+    expect(contents()).toContain('Edit Visibility (Lock)');
+    expect(contents()).toContain('Delete');
+    expect(contents()).not.toContain('Report');
+    expect(contents()).not.toContain('Edit post');
+    expect(requests('PATCH', '/api/post/update')).toHaveLength(0);
+  });
+  test('Spread runs once per tap sequence, and undo hides my copy but retains the source', async () => {
+    const source = {
+      ...post,
+      ...alex,
+      _id: 'original',
+      numSpread: 0,
+      isSpread: false,
+    };
+    let spread = false;
+    routes['GET /api/post'] = () =>
+      response({
+        posts: [
+          ...(spread
+            ? [
+                {
+                  ...share,
+                  user_id: 'me',
+                  fullName: 'Tester',
+                  numSpread: 1,
+                  isSpread: true,
+                },
+              ]
+            : []),
+          { ...source, numSpread: Number(spread), isSpread: spread },
+        ],
+      });
+    const wait = delayed();
+    routes['POST /api/post/spread'] = () => wait.promise;
+    await start();
+    await act(async () => {
+      const tap = button('↗ Spread').props.onPress;
+      tap();
+      tap();
+    });
+    expect(requests('POST', '/api/post/spread')).toHaveLength(1);
+    expect(button('↗ Spread').props.disabled).toBe(true);
+    spread = true;
+    await act(async () =>
+      wait.resolve(
+        response({
+          status: 'success',
+          spread: true,
+          numSpread: 1,
+          insertedId: 'copy',
+        }),
+      ),
+    );
+    expect(contents()).toContain('Spread by Tester');
+    expect(button('↗ Spread').props.accessibilityState.selected).toBe(true);
+    routes['POST /api/post/spread'] = () => {
+      spread = false;
+      return response({ status: 'success', spread: false, numSpread: 0 });
+    };
+    await press('↗ Spread');
+    expect(
+      requests('POST', '/api/post/spread').map(x => x.body.post_id),
+    ).toEqual(['original', 'copy']);
+    expect(contents()).not.toContain('Spread by Tester');
+    expect(button('View profile of Alex')).toBeDefined();
+    expect(button('↗ Spread').props.accessibilityState.selected).toBe(false);
+  });
+  test('the original author cannot edit or delete another member’s Spread', async () => {
+    routes['GET /api/post'] = () =>
+      response({
+        posts: [
+          {
+            ...share,
+            original_user: {
+              original_user: {
+                user_id: 'me',
+                post_id: 'original',
+                fullName: 'Tester',
+              },
+            },
+          },
+        ],
+      });
+    await start();
+    await press('Post options');
+    expect(contents()).toContain('Report');
+    expect(contents()).not.toContain('Edit post');
+    expect(contents()).not.toContain('Delete');
+  });
+});
+
+describe('Phase 2D original post editor and reports', () => {
+  const original = {
+    ...post,
+    content: 'Original text',
+    title: 'Initial title',
+    visibility: 'Lock',
+  };
+  const update = 'PATCH /api/post/update';
+  beforeEach(() => {
+    routes['GET /api/post'] = () => response({ posts: [original] });
+  });
+  test('changed fields only, confirmed edits appear on the original and its Spread without changing media or privacy', async () => {
+    const copy = {
+      ...original,
+      _id: 'copy',
+      user_id: 'sharer',
+      fullName: 'Blair',
+      original_user: {
+        original_user: { user_id: 'me', post_id: 'first', fullName: 'Tester' },
+      },
+    };
+    routes['GET /api/post'] = () => response({ posts: [original, copy] });
+    routes[update] = () => response({ status: 'success' });
+    await start();
+    await press('Post options');
+    await press('Edit post');
+    expect(button('Save changes').props.disabled).toBe(true);
+    await typeIn('Post title', '  ');
+    expect(button('Save changes').props.disabled).toBe(true);
+    await typeIn('Post title', '  Updated title  ');
+    await typeIn('Post content', 'Revised text');
+    await press('Save changes');
+    expect(requests('PATCH', '/api/post/update').map(c => c.body)).toEqual([
+      { post_id: 'first', title: 'Updated title', content: 'Revised text' },
+    ]);
+    expect(contents().match(/Revised text/g)).toHaveLength(2);
+    expect(contents().match(/Updated title/g)).toHaveLength(2);
+    expect(contents()).not.toContain('Original text');
+    expect(button('Open shared Thinkers photo')).toBeDefined();
+    await press('Post options');
+    expect(contents()).toContain('Edit Visibility (Lock)');
+  });
+  test.each([
+    ['error', 'Request was not accepted.'],
+    ['unknown', 'Your edits were not confirmed.'],
+  ])(
+    'an %s edit response preserves the draft and closing does not save',
+    async (status, message) => {
+      routes[update] = () => response({ status });
+      await start();
+      await press('Post options');
+      await press('Edit post');
+      await typeIn('Post content', 'Local draft');
+      await press('Save changes');
+      expect(requests('PATCH', '/api/post/update')[0].body).toEqual({
+        post_id: 'first',
+        content: 'Local draft',
+      });
+      expect(contents()).toContain(message);
+      expect(field('Post content').props.value).toBe('Local draft');
+      await press('Close editor');
+      expect(contents()).toContain('Original text');
+      expect(requests('PATCH', '/api/post/update')).toHaveLength(1);
+    },
+  );
+  async function report() {
+    routes['GET /api/post'] = () =>
+      response({ posts: [{ ...original, user_id: 'other' }] });
+    await start();
+    await press('Post options');
+    await press('Report');
+  }
+  test('selecting a reason and entering details precedes a single confirmed report', async () => {
+    const wait = delayed();
+    routes['POST /api/post/report'] = () => wait.promise;
+    await report();
+    expect(requests('POST', '/api/post/report')).toHaveLength(0);
+    expect(button('Submit report').props.disabled).toBe(true);
+    await press('False information');
+    await typeIn('Report details', 'x'.repeat(1001));
+    expect(button('Submit report').props.disabled).toBe(true);
+    await typeIn('Report details', '  Incorrect date  ');
+    await act(async () => {
+      const tap = button('Submit report').props.onPress;
+      tap();
+      tap();
+    });
+    expect(requests('POST', '/api/post/report').map(c => c.body)).toEqual([
+      {
+        post_id: 'first',
+        reason: 'False information',
+        description: 'Incorrect date',
+      },
+    ]);
+    await act(async () => wait.resolve(response({ status: 'success' })));
+    expect(contents()).toContain('Your report was received');
+    await press('Done');
+    expect(contents()).not.toContain('Submit report');
+  });
+  test('duplicate report is explained without a success message', async () => {
+    routes['POST /api/post/report'] = () =>
+      response({ message: 'You have already reported this post.' }, 409);
+    await report();
+    await press('Spam');
+    await press('Submit report');
+    expect(contents()).toContain('already reported');
+    expect(contents()).not.toContain('Your report was received');
+    await press('Close report');
+    expect(requests('POST', '/api/post/report')).toHaveLength(1);
+  });
+});
+
+describe('Phase 2D people lists', () => {
+  const route = 'GET /api/post/action-users';
+  beforeEach(() => {
+    routes['GET /api/post'] = () =>
+      response({
+        posts: [
+          { ...post, numSpread: 2, numSaved: 2, numSalute: 2, numHate: 2 },
+        ],
+      });
+  });
+  test.each([
+    ['Salutes', 'salute'],
+    ['Hates', 'hate'],
+    ['Spreads', 'spread'],
+    ['Saves', 'saved'],
+  ])(
+    'opens %s separately from the action and paginates without duplicates',
+    async (label, action) => {
+      routes[route] = (_, path) => {
+        const more = path.includes('page=1');
+        const alex = {
+          user_id: 'alex',
+          fullName: 'Alex',
+          username: 'alex-secret',
+        };
+        return response({
+          status: 'success',
+          users: more
+            ? [alex]
+            : [alex, { user_id: 'blair', fullName: 'Blair' }],
+          pagination: { page: more ? 1 : 2, hasNextPage: more },
+        });
+      };
+      await start();
+      await press('View ' + label + ' (2)');
+      expect(contents()).toContain('Alex');
+      expect(contents()).not.toContain('alex-secret');
+      await press('Load more people');
+      expect(contents().match(/Alex/g)).toHaveLength(1);
+      expect(contents()).toContain('Blair');
+      expect(contents()).not.toContain('Load more people');
+      expect(
+        requests('GET', '/api/post/action-users').map(c => c.path),
+      ).toEqual(
+        [1, 2].map(
+          n =>
+            '/api/post/action-users?post_id=first&action=' +
+            action +
+            '&page=' +
+            n +
+            '&limit=20',
+        ),
+      );
+      expect(requests('POST', '/api/post/')).toHaveLength(0);
+      await press('Close ' + action + ' users');
+      expect(contents()).not.toContain('People who');
+    },
+  );
+  test('only the owner can view savers, while a visitor can still save, undo and open Salutes', async () => {
+    routes['GET /api/post'] = () =>
+      response({
+        posts: [{ ...post, user_id: 'other', numSaved: 2, numSalute: 1 }],
+      });
+    routes['POST /api/post/save'] = () => response({ status: 'success' });
+    routes[route] = () => response({ users: [] });
+    await start();
+    expect(
+      tree.root
+        .findAllByType(Pressable)
+        .some(n => n.props.accessibilityLabel?.startsWith('View Saves')),
+    ).toBe(false);
+    await press('▱ Save 2');
+    expect(button('▱ Save 3').props.accessibilityState.selected).toBe(true);
+    await press('▱ Save 3');
+    expect(button('▱ Save 2').props.accessibilityState.selected).toBe(false);
+    await press('View Salutes (1)');
+    expect(contents()).toContain('No people to show.');
+    expect(requests('GET', '/api/post/action-users')).toHaveLength(1);
+    expect(requests('GET', '/api/post/action-users')[0].path).toContain(
+      'action=salute',
+    );
+  });
+  test('revoked access clears earlier participants and prevents another page request', async () => {
+    routes[route] = (_, path) =>
+      path.includes('page=1')
+        ? response({
+            users: [{ user_id: 'alex', fullName: 'Alex' }],
+            pagination: { hasNextPage: true },
+          })
+        : response({}, 403);
+    await start();
+    await press('View Saves (2)');
+    expect(contents()).toContain('Alex');
+    await press('Load more people');
+    expect(contents()).not.toContain('Alex');
+    expect(contents()).toContain('This section is private.');
+    expect(contents()).not.toContain('Load more people');
+  });
+});
+
+describe('Phase 2D name-based tags', () => {
+  const tags = 'GET /api/post/tags';
+  const send = 'POST /api/post/tag';
+  const alex = {
+    user_id: 'member-private-id',
+    fullName: 'Alex',
+    username: 'private-alex',
+    role: 'Researcher',
+    profileImage: 'alex.jpg',
+  };
+  beforeEach(() => {
+    routes['GET /api/post'] = () =>
+      response({ posts: [{ ...post, numTags: 0 }] });
+    routes[tags] = () => response({ tags: [] });
+    routes['GET /api/user/search'] = () => response({ users: [alex] });
+  });
+  async function findPerson() {
+    await start();
+    await press('Post options');
+    expect(contents()).not.toContain('User ID');
+    await press('Tag');
+    jest.useFakeTimers();
+    try {
+      await typeIn('Search by name', 'Alex');
+      await act(async () => {
+        jest.advanceTimersByTime(305);
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  }
+  test('search by display name, explicit confirmation, visible tag count and no raw identifiers', async () => {
+    const pending = delayed();
+    routes[send] = () => pending.promise;
+    await findPerson();
+    expect(requests('GET', '/api/user/search')[0].path).toContain(
+      'queryString=Alex',
+    );
+    expect(contents()).not.toContain('private-alex');
+    expect(contents()).not.toContain('member-private-id');
+    expect(button('Tag Alex').findByType(Image).props.source.uri).toContain(
+      '/uploads/alex.jpg',
+    );
+    await press('Tag Alex');
+    expect(requests('POST', '/api/post/tag')).toHaveLength(0);
+    await act(async () => {
+      const tap = button('Confirm tag').props.onPress;
+      tap();
+      tap();
+    });
+    await act(async () => pending.resolve(response({ status: 'success' })));
+    expect(requests('POST', '/api/post/tag').map(c => c.body)).toEqual([
+      {
+        post_id: 'first',
+        tagged_user_id: alex.user_id,
+        tagged_by_user_id: 'me',
+      },
+    ]);
+    expect(contents()).toContain('Tagged people (1)');
+    expect(button('View profile of Alex')).toBeDefined();
+    await press('Close tags');
+    expect(button('View tags (1)')).toBeDefined();
+  });
+  test('an existing tag disables the same person in search', async () => {
+    routes[tags] = () =>
+      response({
+        tags: [{ tagged_user: { _id: alex.user_id, fullName: 'Alex' } }],
+      });
+    await findPerson();
+    expect(button('Tag Alex').props.disabled).toBe(true);
+    expect(contents()).toContain('Already tagged');
+    expect(requests('POST', '/api/post/tag')).toHaveLength(0);
+  });
+  test('rechecking after selection prevents a duplicate inserted from another screen', async () => {
+    await findPerson();
+    await press('Tag Alex');
+    routes[tags] = () =>
+      response({
+        tags: [{ tagged_user: { _id: alex.user_id, fullName: 'Alex' } }],
+      });
+    await press('Confirm tag');
+    expect(contents()).toContain('already tagged');
+    expect(requests('POST', '/api/post/tag')).toHaveLength(0);
+  });
+  test('a member who disables tags leaves the total unchanged', async () => {
+    routes[send] = () =>
+      response({ message: 'Tagging is not permitted by this user.' }, 403);
+    await findPerson();
+    await press('Tag Alex');
+    await press('Confirm tag');
+    expect(contents()).toContain('Tagging is not permitted by this user.');
+    expect(contents()).toContain('Tagged people (0)');
+    expect(contents()).not.toContain('was tagged.');
+  });
+  test('only the signed-in recipient can mark their own tag read from the post', async () => {
+    routes[tags] = () =>
+      response({
+        tags: [
+          { tagged_user: { _id: 'me', fullName: 'Tester' } },
+          { tagged_user: { _id: 'alex', fullName: 'Alex' } },
+        ],
+      });
+    routes['GET /api/post/tags/user'] = () =>
+      response({
+        received: [
+          { _id: 'other-tag', post: { _id: 'another' }, isRead: false },
+          {
+            _id: 'receipt',
+            post: { _id: 'first' },
+            tagged_by: { _id: 'blair', fullName: 'Blair' },
+            isRead: false,
+          },
+        ],
+      });
+    routes['PATCH /api/post/tag/read'] = () => response({ status: 'success' });
+    await start();
+    await press('View tags (0)');
+    expect(contents()).toContain('Unread');
+    expect(contents()).toContain('You were tagged by Blair');
+    expect(requests('GET', '/api/post/tags/user')[0].path).toContain(
+      'user_id=me',
+    );
+    await press('Mark as read');
+    expect(requests('PATCH', '/api/post/tag/read').map(c => c.body)).toEqual([
+      { tag_id: 'receipt', userId: 'me' },
+    ]);
+    await press('Close tags');
+    await press('View tags (2)');
+    expect(contents()).not.toContain('Unread');
+  });
+});

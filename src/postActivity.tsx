@@ -4,8 +4,8 @@ import React, {
   useState,
   useSyncExternalStore,
 } from 'react';
-import { memberId, toggleSalute } from './api';
-import type { RemotePost } from './api';
+import { memberId, toggleSalute, toggleSpread, toggleSave } from './api';
+import type { RemotePost, PostEdit } from './api';
 
 type Reaction = 'salute' | 'hate';
 type Reactions = {
@@ -61,7 +61,18 @@ function changeReaction(current: Reactions, action: Reaction): Reactions {
 
 // Only edited posts need an override. Cached screens see the same confirmed
 // change on Back. An older in-flight feed response cannot reverse a write.
-type Entry = Partial<Activity> & { revision: number; reacting?: boolean };
+type Entry = Partial<Activity> &
+  PostEdit & {
+    revision: number;
+    reacting?: boolean;
+    saved?: boolean;
+    saves?: number;
+    saving?: boolean;
+    tags?: number;
+    spread?: boolean;
+    spreads?: number;
+    spreading?: boolean;
+  };
 type Composer = {
   drafts: Record<string, string>;
   sending: boolean;
@@ -76,6 +87,10 @@ function makeStore() {
     notify();
   }
   const changes = new Map<string, Entry>();
+  // A Spread is keyed by the source post, but removing it must hide only
+  // the viewer's own copy from the feed and cached profile screens.
+  const copies = new Map<string, string>();
+  const readTags = new Set<string>();
   const listeners = new Set<() => void>();
   let revision = 0;
   let relationships = 0;
@@ -123,12 +138,117 @@ function makeStore() {
       relationships++;
       notify();
     },
+    tagRead: (id: string) => readTags.has(id),
+    markRead(id: string) {
+      readTags.add(id);
+      notify();
+    },
+    tagTotal(id: string, count: number) {
+      if (changes.get(id)?.tags !== count) patch(id, { tags: count });
+    },
+    edited(id: string, fields: PostEdit) {
+      patch(id, fields);
+    },
+    removedSpread(source: string, previous: number) {
+      copies.delete(source);
+      patch(source, { spread: false, spreads: Math.max(0, previous - 1) });
+    },
+    async spread(
+      token: string,
+      postId: string,
+      source: string,
+      remove: (id: string) => void,
+    ) {
+      const current = changes.get(source);
+      if (current?.spreading) return false;
+      patch(source, { spreading: true });
+      try {
+        const result = await toggleSpread(token, postId);
+        if (
+          result?.status !== 'success' ||
+          typeof result.spread !== 'boolean' ||
+          typeof result.numSpread !== 'number'
+        )
+          throw new Error(
+            'Spread was not confirmed. Refresh the feed to check.',
+          );
+        if (!result.spread) {
+          const mine = copies.get(source);
+          if (mine) remove(mine);
+          copies.delete(source);
+        } else if (result.insertedId) copies.set(source, result.insertedId);
+        patch(source, {
+          spread: result.spread,
+          spreads: result.numSpread,
+          spreading: false,
+        });
+        return true;
+      } catch (error) {
+        patch(source, { spreading: false });
+        throw error;
+      }
+    },
+    async save(
+      token: string,
+      viewer: string,
+      id: string,
+      saved: boolean,
+      count: number,
+    ) {
+      if (changes.get(id)?.saving) return;
+      patch(id, { saving: true });
+      try {
+        const result = await toggleSave(token, viewer, id);
+        if (result?.status !== 'success')
+          throw new Error('Save was not confirmed.');
+        patch(id, {
+          saved: !saved,
+          saves: Math.max(0, count + (saved ? -1 : 1)),
+          saving: false,
+        });
+      } catch (error) {
+        patch(id, { saving: false });
+        throw error;
+      }
+    },
     accept(posts: RemotePost[], viewer: string, started: number) {
       for (const post of posts) {
         const id = post._id || post.post_id;
-        const stored = id && changes.get(id);
-        if (id && stored && !stored.reacting && stored.revision <= started)
-          patch(id, activityFor(post, viewer));
+        if (!id) continue;
+        const source = post.original_user?.original_user?.post_id || id;
+        const root = changes.get(source);
+        if (!root?.spreading && (root?.revision ?? 0) <= started) {
+          if (source !== id && memberId(post.user_id) === viewer)
+            copies.set(source, id);
+          if (
+            root?.spread !== undefined &&
+            post.isSpread !== undefined &&
+            post.numSpread !== undefined
+          ) {
+            patch(source, { spread: post.isSpread, spreads: post.numSpread });
+          }
+        }
+        // Only replace local edits with newer reads of the original.
+        const stored = source === id ? root : changes.get(id);
+        if (stored && !stored.reacting && stored.revision <= started) {
+          const fields: Partial<Entry> = activityFor(post, viewer);
+          if (stored.tags !== undefined && post.numTags !== undefined)
+            fields.tags = post.numTags;
+          if (
+            !stored.saving &&
+            stored.saved !== undefined &&
+            post.isSaved !== undefined &&
+            post.numSaved !== undefined
+          ) {
+            fields.saved = post.isSaved;
+            fields.saves = post.numSaved;
+          }
+          if (stored.title !== undefined && post.title !== undefined)
+            fields.title = post.title;
+          if (stored.content !== undefined && post.content !== undefined)
+            fields.content = post.content;
+          patch(id, fields);
+        }
       }
     },
     total(id: string, count: number) {
@@ -179,4 +299,9 @@ export function useConnectionVersion() {
 export function useComposer(id: string) {
   const store = useActivity();
   return useSyncExternalStore(store.subscribe, () => store.composer(id));
+}
+
+export function useReadTag(id: string) {
+  const store = useActivity();
+  return useSyncExternalStore(store.subscribe, () => store.tagRead(id));
 }

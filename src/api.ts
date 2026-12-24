@@ -74,13 +74,19 @@ export async function getFeed(token: string, userId: string, page = 1) {
   return getPosts(token, userId, {page});
 }
 
-export async function getActionUsers(token: string, postId: string, action: 'salute' | 'hate' | 'spread' | 'saved') {
-  return authenticatedRequest<{status: string; users: Array<{user_id: string; username?: string; fullName?: string; role?: string; user_role?: string; profilePicture?: string | null}>; pagination?: {hasNextPage?: boolean}}>(`/api/post/action-users?post_id=${encodeURIComponent(postId)}&action=${action}&page=1&limit=20`, token);
+export type ListAction = 'salute' | 'hate' | 'spread' | 'saved';
+export type Member = {user_id?: string; _id?: string; fullName?: string; username?: string; user_role?: string; role?: string; profilePicture?: string | null};
+export type PostTag = {tagged_user?: Member; tagged_by?: Member; tagged_at?: string};
+
+export async function getActionUsers(token: string, postId: string, action: ListAction, page = 1) {
+  return authenticatedRequest<{status: string; users: Member[]; pagination?: {page?: number; hasNextPage?: boolean; total?: number}}>(`/api/post/action-users?post_id=${encodeURIComponent(postId)}&action=${action}&page=${page}&limit=20`, token);
 }
 
 export async function searchUsers(token: string, query: string, role = 'all') {
   const params = new URLSearchParams({queryString: query, selectedRole: role, page: '1', limit: '20'});
-  return authenticatedRequest<{users: Array<{user_id: string; username: string; fullName: string; user_role: string; role?: string; profilePicture?: string | null}>}>(`/api/user/search?${params.toString()}`, token);
+  const result = await authenticatedRequest<{users: Array<Member & {user_id: string; profileImage?: string | null}>}>(`/api/user/search?${params.toString()}`, token);
+  // The search route calls this field profileImage, unlike post and profile routes.
+  return {users: result.users.map(user => ({...user, profilePicture: user.profilePicture || user.profileImage}))};
 }
 
 export async function getNotifications(token: string, userId: string) {
@@ -154,7 +160,9 @@ export async function toggleSpread(token: string, postId: string) {
   return authenticatedRequest<{status: string; message?: string; spread?: boolean; numSpread?: number; insertedId?: string}>('/api/post/spread', token, {method: 'POST', body: JSON.stringify({post_id: postId})});
 }
 
-export async function reportPost(token: string, postId: string, reason = 'Other', description = '') {
+export const reportReasons = ['Spam', 'Harassment', 'Hate speech', 'False information', 'Inappropriate content', 'Copyright violation', 'Other'] as const;
+export type ReportReason = (typeof reportReasons)[number];
+export async function reportPost(token: string, postId: string, reason: ReportReason, description: string) {
   return authenticatedRequest<{status: string; message?: string}>('/api/post/report', token, {method: 'POST', body: JSON.stringify({post_id: postId, reason, description})});
 }
 
@@ -164,6 +172,17 @@ export async function deletePost(token: string, postId: string) {
 
 export async function updatePostVisibility(token: string, postId: string, visibility: 'Public' | 'Friends/Followers' | 'Lock') {
   return authenticatedRequest<{status: string; message?: string}>('/api/post/update', token, {method: 'PATCH', body: JSON.stringify({post_id: postId, visibility})});
+}
+
+export type PostEdit = {title?: string; content?: string};
+export function editPost(token: string, postId: string, fields: PostEdit) {
+  return authenticatedRequest<{status: string; message?: string}>('/api/post/update', token, {
+    method: 'PATCH', body: JSON.stringify({post_id: postId, title: fields.title, content: fields.content}),
+  });
+}
+
+export function getPostTags(token: string, postId: string) {
+  return authenticatedRequest<{status?: string; tags: PostTag[]}>(`/api/post/tags?post_id=${encodeURIComponent(postId)}`, token);
 }
 
 export async function tagPost(token: string, postId: string, taggedUserId: string, taggedByUserId: string) {
