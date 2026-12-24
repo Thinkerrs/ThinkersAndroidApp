@@ -8,6 +8,7 @@ import {
   Linking,
   Image,
   AppState,
+  Keyboard,
   BackHandler,
   Alert,
   Pressable,
@@ -5423,4 +5424,108 @@ describe('Phase 4B message files', () => {
       expect(UploadRequest.all).toHaveLength(0);
     },
   );
+});
+
+describe('Phase 5 network and accessibility regression checks', () => {
+  test('twenty results with a mix of missing photos and returned profileImage cost one search and zero detail reads', async () => {
+    jest.useFakeTimers();
+    try {
+      const users = Array.from({ length: 20 }, (_, i) => ({
+        user_id: 'member' + i,
+        fullName: 'Name ' + i + '!',
+        role: 'Socializer',
+        profileImage: i === 0 ? 'person.jpg' : null,
+      }));
+      routes['GET /api/user/search'] = () => response({ users });
+      await start();
+      const before = requests('GET', '/api/userdetail').length;
+      await press('Search');
+      await typeIn('Search people...', 'Name');
+      await act(async () => {
+        jest.advanceTimersByTime(310);
+      });
+      expect(contents()).toContain('Name 19!');
+      expect(requests('GET', '/api/user/search')).toHaveLength(1);
+      expect(requests('GET', '/api/userdetail')).toHaveLength(before);
+      expect(photoUris()).toContain(appConfig.mediaUrl + '/uploads/person.jpg');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+  test('nested connection results already provide a usable identity and photo', async () => {
+    routes['GET /api/follow/following'] = () =>
+      response({
+        followings: [
+          {
+            _id: 'relation',
+            user_id: 'me',
+            target_user_id: {
+              _id: 'person',
+              fullName: 'Alex',
+              role: 'Investor',
+              profileImage: 'alex.jpg',
+            },
+          },
+        ],
+      });
+    await start();
+    await press('Profile');
+    const before = requests('GET', '/api/userdetail').length;
+    await press('◌Followings0');
+    expect(button('View profile of Alex')).toBeDefined();
+    expect(photoUris()).toContain(appConfig.mediaUrl + '/uploads/alex.jpg');
+    expect(requests('GET', '/api/userdetail')).toHaveLength(before);
+  });
+  test('concurrent detail reads coalesce only within one session and only during the request', async () => {
+    await start();
+    const { getUserDetail } =
+      jest.requireActual<typeof import('../src/api')>('../src/api');
+    await Promise.all([
+      getUserDetail('tokenA', 'person', 'me'),
+      getUserDetail('tokenA', 'person', 'me'),
+      getUserDetail('tokenB', 'person', 'me'),
+    ]);
+    expect(requests('GET', '/api/userdetail?user_id=person')).toHaveLength(2);
+    await getUserDetail('tokenA', 'person', 'me');
+    expect(requests('GET', '/api/userdetail?user_id=person')).toHaveLength(3);
+  });
+  test('navigation exposes labeled tabs, selection and a labeled drawer close button', async () => {
+    await start();
+    expect(button('Home').props.accessibilityRole).toBe('tab');
+    expect(button('Home').props.accessibilityState.selected).toBe(true);
+    expect(button('Messages').props.accessibilityState.selected).toBe(false);
+    await press('Open menu');
+    expect(button('Close menu').props.accessibilityRole).toBe('button');
+    await press('Close menu');
+    expect(contents()).not.toContain('Logout');
+  });
+});
+
+test('the chat composer stays available when the keyboard opens and restores navigation on close', async () => {
+  const listener = jest.spyOn(Keyboard, 'addListener');
+  await openChat();
+  await typeIn('Write a message', 'Keep this text');
+  async function simulate(event: 'keyboardDidShow' | 'keyboardDidHide') {
+    await act(async () => {
+      for (const [type, cb] of listener.mock.calls) {
+        if (type === event)
+          (cb as (d: unknown) => void)({
+            duration: 0,
+            endCoordinates: {
+              height: 310,
+              screenY: 360,
+              screenX: 0,
+              width: 320,
+            },
+          });
+      }
+    });
+  }
+  await simulate('keyboardDidShow');
+  expect(button('Send to Alex')).toBeDefined();
+  expect(contents()).not.toContain('⌂Home');
+  expect(draft().props.value).toBe('Keep this text');
+  await simulate('keyboardDidHide');
+  expect(button('Home').props.accessibilityRole).toBe('tab');
+  expect(draft().props.value).toBe('Keep this text');
 });

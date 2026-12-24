@@ -1,3 +1,7 @@
+import { WindowRows, useKeepRow } from './src/WindowRows';
+import { useWindowDimensions, Keyboard } from 'react-native';
+import { total as inboxTotal } from './src/inboxAlerts';
+import { useDiagnosticScreen, measure } from './src/diagnostics';
 import type { Socket } from 'socket.io-client';
 import { Contact, Notification, notificationPost } from './src/api';
 import {
@@ -165,6 +169,7 @@ function AppContent() {
   const { connection, account, retry, signOut, signedIn, checkFailed } =
     useAccount();
 
+  useDiagnosticScreen(account.kind === 'active' ? undefined : 'login');
   if (account.kind === 'pending') return <LoadingScreen />;
   if (account.kind === 'blocked') {
     const message = {
@@ -268,6 +273,18 @@ function SignedIn({
   const { current, navigate, back, pop, canGoBack, drawerOpen, setDrawerOpen } =
     useNavigation();
   const { screen, userId, section } = current;
+  useDiagnosticScreen(screen);
+  const [typing, setTyping] = useState(false);
+  useEffect(() => {
+    const show = Keyboard.addListener('keyboardDidShow', () => setTyping(true));
+    const hide = Keyboard.addListener('keyboardDidHide', () =>
+      setTyping(false),
+    );
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
   const identity = useIdentity(session);
   const { picture } = identity;
   const [feedVersion, setFeedVersion] = useState(0);
@@ -280,58 +297,71 @@ function SignedIn({
       socket={socket}
     >
       <Identity.Provider value={identity}>
-        <SafeAreaView style={styles.safeArea}>
+        <SafeAreaView
+          edges={typing ? ['top', 'left', 'right'] : undefined}
+          style={styles.safeArea}
+        >
           <View style={styles.appRoot}>
-            <Header
-              role={session.role}
-              onBack={canGoBack ? back : undefined}
-              onMenu={() => setDrawerOpen(true)}
-              onSearch={() => navigate('search')}
-              onNotifications={() => navigate('notifications')}
-            />
-            <ForegroundNotice />
-            {checkFailed && (
-              <Pressable
-                accessibilityRole="button"
-                onPress={retry}
-                style={styles.infoBox}
-              >
-                <Text style={styles.infoText}>
-                  Session check unavailable. Tap to retry.
-                </Text>
-              </Pressable>
-            )}
-            <View style={styles.content}>
-              <PostSession>
-                <RouteProvider key={current.id} value={current}>
-                  <MainScreen
-                    screen={screen}
-                    role={session.role}
-                    username={session.username}
-                    session={{ ...session, profilePicture: picture }}
-                    contact={current.contact}
-                    profileUserId={userId}
-                    profilePostsUserId={userId}
-                    profileCollection={section}
-                    feedVersion={feedVersion}
-                    onPublish={() => setFeedVersion(n => n + 1)}
-                    onDone={pop}
-                    onNavigate={navigate}
-                    onOpenProfile={id =>
-                      navigate(
-                        'profile',
-                        id === session.userId ? undefined : id,
-                      )
-                    }
-                    onOpenProfilePosts={id => navigate('profilePosts', id)}
-                    onOpenProfileCollection={(id, label) =>
-                      navigate('profileCollection', id, label)
-                    }
-                  />
-                </RouteProvider>
-              </PostSession>
+            <View
+              style={styles.flex}
+              importantForAccessibility={
+                drawerOpen ? 'no-hide-descendants' : 'auto'
+              }
+              accessibilityElementsHidden={drawerOpen}
+            >
+              {!(typing && screen === 'messages') && (
+                <Header
+                  role={session.role}
+                  onBack={canGoBack ? back : undefined}
+                  onMenu={() => setDrawerOpen(true)}
+                  onSearch={() => navigate('search')}
+                  onNotifications={() => navigate('notifications')}
+                />
+              )}
+              <ForegroundNotice />
+              {checkFailed && (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={retry}
+                  style={styles.infoBox}
+                >
+                  <Text style={styles.infoText}>
+                    Session check unavailable. Tap to retry.
+                  </Text>
+                </Pressable>
+              )}
+              <View style={styles.content}>
+                <PostSession>
+                  <RouteProvider key={current.id} value={current}>
+                    <MainScreen
+                      screen={screen}
+                      role={session.role}
+                      username={session.username}
+                      session={{ ...session, profilePicture: picture }}
+                      contact={current.contact}
+                      profileUserId={userId}
+                      profilePostsUserId={userId}
+                      profileCollection={section}
+                      feedVersion={feedVersion}
+                      onPublish={() => setFeedVersion(n => n + 1)}
+                      onDone={pop}
+                      onNavigate={navigate}
+                      onOpenProfile={id =>
+                        navigate(
+                          'profile',
+                          id === session.userId ? undefined : id,
+                        )
+                      }
+                      onOpenProfilePosts={id => navigate('profilePosts', id)}
+                      onOpenProfileCollection={(id, label) =>
+                        navigate('profileCollection', id, label)
+                      }
+                    />
+                  </RouteProvider>
+                </PostSession>
+              </View>
+              {!typing && <BottomNav screen={screen} onNavigate={navigate} />}
             </View>
-            <BottomNav screen={screen} onNavigate={navigate} />
             {drawerOpen && (
               <Drawer
                 onSelf={() => navigate('profile')}
@@ -612,7 +642,7 @@ function Header({
       <View style={styles.headerActions}>
         {onBack && (
           <Pressable
-            hitSlop={6}
+            style={styles.headerTarget}
             onPress={onBack}
             accessibilityLabel="Go back"
             accessibilityRole="button"
@@ -620,23 +650,36 @@ function Header({
             <Text style={styles.headerIcon}>←</Text>
           </Pressable>
         )}
-        <Pressable onPress={onMenu} hitSlop={12} accessibilityLabel="Open menu">
+        <Pressable
+          onPress={onMenu}
+          style={styles.headerTarget}
+          accessibilityRole="button"
+          accessibilityLabel="Open menu"
+        >
           <Text style={styles.headerIcon}>☰</Text>
         </Pressable>
       </View>
-      <View>
-        <Text style={styles.headerBrand}>Thinkers</Text>
-        <Text style={[styles.headerRole, { color: colors.roles[role] }]}>
+      <View style={styles.headerTitle}>
+        <Text style={styles.headerBrand} numberOfLines={1} adjustsFontSizeToFit>
+          Thinkers
+        </Text>
+        <Text numberOfLines={1} adjustsFontSizeToFit style={styles.headerRole}>
           {role}
         </Text>
       </View>
       <View style={styles.headerActions}>
-        <Pressable onPress={onSearch} hitSlop={12} accessibilityLabel="Search">
+        <Pressable
+          onPress={onSearch}
+          style={styles.headerTarget}
+          accessibilityRole="button"
+          accessibilityLabel="Search"
+        >
           <Text style={styles.headerIcon}>⌕</Text>
         </Pressable>
         <Pressable
           onPress={onNotifications}
-          hitSlop={12}
+          style={styles.headerTarget}
+          accessibilityRole="button"
           accessibilityLabel="Notifications"
         >
           <Text style={styles.headerIcon}>♧</Text>
@@ -858,13 +901,15 @@ function HomeScreen({
       setError(undefined);
       try {
         const started = activity.startRead();
-        const response = await readFeedPage(
-          token,
-          userId,
-          tab,
-          append ? cursor : undefined,
-          deleted,
-          () => id === generation.current,
+        const response = await measure('feed', () =>
+          readFeedPage(
+            token,
+            userId,
+            tab,
+            append ? cursor : undefined,
+            deleted,
+            () => id === generation.current,
+          ),
         );
         if (!response || id !== generation.current) return;
         const cards = response.posts.map(post => toPostCard(post, userId));
@@ -943,7 +988,7 @@ function HomeScreen({
       }
     >
       <View style={styles.greetingRow}>
-        <View>
+        <View style={styles.greetingCopy}>
           <Text style={styles.eyebrow}>GOOD MORNING</Text>
           <Text style={styles.screenHeading}>Your Thinkers feed</Text>
         </View>
@@ -1010,28 +1055,32 @@ function HomeScreen({
           </Text>
         </View>
       ) : null}
-      {posts.map((post, index) => (
-        <PostCard
-          key={post.postId || `${post.name}-${index}`}
-          post={post}
-          token={token}
-          userId={userId}
-          onOpenProfile={onOpenProfile}
-          onChanged={() => {
-            if (page === 1) loadPage(1, false);
-          }}
-          onUpdate={
-            post.postId
-              ? change =>
-                  setPosts(items =>
-                    items.map(item =>
-                      item.postId === post.postId ? change(item) : item,
-                    ),
-                  )
-              : undefined
-          }
-        />
-      ))}
+      <WindowRows
+        rows={posts}
+        rowKey={(post, index) => post.postId || String(index)}
+        render={(post, index) => (
+          <PostCard
+            key={post.postId || `${post.name}-${index}`}
+            post={post}
+            token={token}
+            userId={userId}
+            onOpenProfile={onOpenProfile}
+            onChanged={() => {
+              if (page === 1) loadPage(1, false);
+            }}
+            onUpdate={
+              post.postId
+                ? change =>
+                    setPosts(items =>
+                      items.map(item =>
+                        item.postId === post.postId ? change(item) : item,
+                      ),
+                    )
+                : undefined
+            }
+          />
+        )}
+      />
       {error && (
         <RequestState
           state={{
@@ -1044,6 +1093,7 @@ function HomeScreen({
       )}
       {!loading && !error && hasMore ? (
         <Pressable
+          accessibilityRole="button"
           style={styles.loadMoreButton}
           onPress={() => loadPage(page + 1, true)}
           disabled={loadingMore}
@@ -1138,6 +1188,8 @@ function LinkedPostText({
       {text.length > 280 && (
         <Pressable
           accessibilityRole="button"
+          style={styles.moreTarget}
+          accessibilityState={{ expanded }}
           onPress={() => setExpanded(open => !open)}
         >
           <Text style={styles.readMore}>
@@ -1289,7 +1341,7 @@ function PostAction({
     <View style={styles.postAction}>
       <Pressable
         accessibilityRole="button"
-        accessibilityState={{ selected, busy: !!busy }}
+        accessibilityState={{ selected, busy: !!busy, disabled: !!busy }}
         disabled={busy}
         accessibilityLabel={label + ' ' + count}
         style={styles.actionLabel}
@@ -1362,6 +1414,7 @@ function PostCard({
   }
   const closePanel = () => setPanel(undefined);
   const [commentOpen, setCommentOpen] = useState(false);
+  useKeepRow(!!panel || managing || commentOpen || menuOpen);
   const act = async (kind: 'salute' | 'hate' | 'save' | 'spread') => {
     if (!state.postId) {
       Alert.alert('Unavailable', 'This post cannot be actioned right now.');
@@ -1881,7 +1934,6 @@ function SearchScreen({
 function PeopleSearch({
   header,
   token,
-  userId: viewerId,
   query,
   selectedRole,
   onOpenProfile,
@@ -1894,18 +1946,7 @@ function PeopleSearch({
     JSON.stringify([query, selectedRole]),
     async page => {
       const response = await searchUsers(token, query, selectedRole, page);
-      const rows = await Promise.all(
-        response.users.map(async user => {
-          if (user.profilePicture) return user;
-          try {
-            const detail = await getUserDetail(token, user.user_id, viewerId);
-            return { ...user, profilePicture: detail.user?.profilePicture };
-          } catch {
-            return user;
-          }
-        }),
-      );
-      return { rows, pagination: response.pagination };
+      return { rows: response.users, pagination: response.pagination };
     },
     person => person.user_id,
     { delay: 300 },
@@ -1925,12 +1966,17 @@ function PeopleSearch({
       {header}
 
       {request.data &&
-        (results.length
-          ? results.map(item => (
+        (results.length ? (
+          <WindowRows
+            rows={results}
+            estimate={90}
+            rowKey={item => item.user_id}
+            render={item => (
               <Pressable
                 accessibilityLabel={'View profile of ' + publicName(item)}
                 key={item.user_id}
-                style={styles.card}
+                accessibilityRole="button"
+                style={[styles.card, styles.searchRow]}
                 onPress={() => onOpenProfile(item.user_id)}
               >
                 <Avatar
@@ -1946,14 +1992,17 @@ function PeopleSearch({
                   </Text>
                 </View>
               </Pressable>
-            ))
-          : !request.problem &&
-            !request.loading && (
-              <View style={styles.emptyState}>
-                <Text style={styles.emptyTitle}>No people found</Text>
-                <Text style={styles.mutedText}>Try another name or role.</Text>
-              </View>
-            ))}
+            )}
+          />
+        ) : (
+          !request.problem &&
+          !request.loading && (
+            <View style={styles.emptyState}>
+              <Text style={styles.emptyTitle}>No people found</Text>
+              <Text style={styles.mutedText}>Try another name or role.</Text>
+            </View>
+          )
+        ))}
       {!request.refreshing && (
         <RequestState state={request} subject="search results" />
       )}
@@ -2053,7 +2102,7 @@ function LiveMessagesScreen({
     dragging.current = false;
   }, [current?.id]);
   function scrollLatest() {
-    if (followEnd.current) chatList.current?.scrollToEnd({ animated: false });
+    if (followEnd.current && thread.messages.length) chatList.current?.scrollToEnd({ animated: false });
   }
   function chooseContact() {
     followEnd.current = false;
@@ -2161,7 +2210,7 @@ function LiveMessagesScreen({
         )}
         <More list={contactState} label="Load more contacts" />
         {current && (
-          <View key={current.id}>
+          <React.Fragment key={current.id}>
             {thread.receiptError && (
               <Pressable accessibilityRole="button" onPress={model.retryRead}>
                 <Text style={styles.linkText}>Retry marking as read</Text>
@@ -2199,32 +2248,40 @@ function LiveMessagesScreen({
                 <Text style={styles.linkText}>Load older messages</Text>
               </Pressable>
             )}
-            {thread.messages.map((message, index) => (
-              <View key={message._id || String(index)} style={styles.card}>
-                <Text style={styles.mutedText}>
-                  {message.sender === userId ? 'You' : recipient}
-                </Text>
-                {!!message.text && (
-                  <LinkedPostText formatted text={message.text} />
-                )}
-                {message.fileUrl && (
-                  <PostAttachment
-                    token={token}
-                    file={{
-                      filename: message.fileUrl,
-                      originalname: message.fileName,
-                      mimetype: message.type,
-                    }}
-                  />
-                )}
-                {message.sender === userId && (
+            <WindowRows
+              rows={thread.messages}
+              initial={52}
+              estimate={102}
+              rowKey={(m, i) =>
+                current.id + ':' + (m._id || m.timestamp + String(i))
+              }
+              render={(message, index) => (
+                <View key={message._id || String(index)} style={styles.card}>
                   <Text style={styles.mutedText}>
-                    {message.isRead ? 'Read' : 'Sent'}
+                    {message.sender === userId ? 'You' : recipient}
                   </Text>
-                )}
-              </View>
-            ))}
-          </View>
+                  {!!message.text && (
+                    <LinkedPostText formatted text={message.text} />
+                  )}
+                  {message.fileUrl && (
+                    <PostAttachment
+                      token={token}
+                      file={{
+                        filename: message.fileUrl,
+                        originalname: message.fileName,
+                        mimetype: message.type,
+                      }}
+                    />
+                  )}
+                  {message.sender === userId && (
+                    <Text style={styles.mutedText}>
+                      {message.isRead ? 'Read' : 'Sent'}
+                    </Text>
+                  )}
+                </View>
+              )}
+            />
+          </React.Fragment>
         )}
       </RouteScroll>
       {current && (
@@ -2372,51 +2429,56 @@ function LiveNotificationsScreen({
       )}
       {request.data &&
         (items.length ? (
-          items.map((item, index) => {
-            const actor = item.actorDetail;
-            const id = item.actor_id || actor?.user_id || actor?._id;
-            const name = actor?.fullName || 'Thinkers';
-            const role = roleOf(actor?.role);
-            return (
-              <Pressable
-                key={item._id || index}
-                style={styles.notificationRow}
-                accessibilityRole="button"
-                accessibilityLabel={
-                  item.post_id
-                    ? 'Open post from ' + name
-                    : id
-                    ? 'View profile of ' + name
-                    : item.title || item.message
-                }
-                onPress={() => open(item, id)}
-              >
-                {id || actor?.fullName ? (
-                  <Avatar
-                    name={name}
-                    role={role}
-                    memberId={id}
-                    profilePicture={
-                      actor?.profileImage || actor?.profilePicture
-                    }
-                  />
-                ) : (
-                  <Text style={styles.notificationIcon}>◌</Text>
-                )}
-                <View style={styles.flex}>
-                  <Text style={styles.postName}>
-                    {item.title || item.message || 'New Thinkers activity'}
-                  </Text>
-                  <Text style={styles.mutedText}>
-                    {name} {actor?.role ? <RoleText role={role} /> : null}
-                  </Text>
-                </View>
-                {!item.isRead && !live.readIds.has(item._id || '') && (
-                  <View style={styles.unreadDot} />
-                )}
-              </Pressable>
-            );
-          })
+          <WindowRows
+            rows={items}
+            estimate={82}
+            rowKey={(row, i) => row._id || String(i)}
+            render={(item, index) => {
+              const actor = item.actorDetail;
+              const id = item.actor_id || actor?.user_id || actor?._id;
+              const name = actor?.fullName || 'Thinkers';
+              const role = roleOf(actor?.role);
+              return (
+                <Pressable
+                  key={item._id || index}
+                  style={styles.notificationRow}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    item.post_id
+                      ? 'Open post from ' + name
+                      : id
+                      ? 'View profile of ' + name
+                      : item.title || item.message
+                  }
+                  onPress={() => open(item, id)}
+                >
+                  {id || actor?.fullName ? (
+                    <Avatar
+                      name={name}
+                      role={role}
+                      memberId={id}
+                      profilePicture={
+                        actor?.profileImage || actor?.profilePicture
+                      }
+                    />
+                  ) : (
+                    <Text style={styles.notificationIcon}>◌</Text>
+                  )}
+                  <View style={styles.flex}>
+                    <Text style={styles.postName}>
+                      {item.title || item.message || 'New Thinkers activity'}
+                    </Text>
+                    <Text style={styles.mutedText}>
+                      {name} {actor?.role ? <RoleText role={role} /> : null}
+                    </Text>
+                  </View>
+                  {!item.isRead && !live.readIds.has(item._id || '') && (
+                    <View style={styles.unreadDot} />
+                  )}
+                </Pressable>
+              );
+            }}
+          />
         ) : (
           <View style={styles.emptyState}>
             <Text style={styles.emptyTitle}>You’re all caught up</Text>
@@ -2638,6 +2700,8 @@ function LiveProfileScreen({
         ].map(([label, key]) => (
           <Pressable
             key={label}
+            accessibilityRole="button"
+            accessibilityLabel={label + ' ' + (counts ? counts[key] ?? 0 : '')}
             style={styles.profileItem}
             onPress={() => openSection(label)}
           >
@@ -3023,15 +3087,19 @@ function PostListScreen({
         </>
       )}
 
-      {posts.map((post, index) => (
-        <PostCard
-          key={request.revision + '-' + (post._id || post.post_id || index)}
-          post={toPostCard(post, userId)}
-          token={token}
-          userId={userId}
-          onOpenProfile={onOpenProfile}
-        />
-      ))}
+      <WindowRows
+        rows={posts}
+        rowKey={(post, index) => post._id || post.post_id || String(index)}
+        render={(post, index) => (
+          <PostCard
+            key={request.revision + '-' + (post._id || post.post_id || index)}
+            post={toPostCard(post, userId)}
+            token={token}
+            userId={userId}
+            onOpenProfile={onOpenProfile}
+          />
+        )}
+      />
       {request.data &&
         !posts.length &&
         !request.loading &&
@@ -3193,25 +3261,31 @@ function ConnectionsScreen({
     >
       <Text style={styles.screenHeading}>{section}</Text>
 
-      {request.data?.map(person => (
-        <Pressable
-          key={person.id}
-          accessibilityLabel={'View profile of ' + person.name}
-          style={styles.card}
-          onPress={() => onOpenProfile(person.id)}
-        >
-          <Avatar
-            memberId={person.id}
-            name={person.name}
-            role={person.role}
-            profilePicture={person.picture}
-          />
-          <Text style={styles.postName}>{person.name}</Text>
-          <Text style={styles.mutedText}>
-            {roleInitial(person.role)} · {person.role}
-          </Text>
-        </Pressable>
-      ))}
+      <WindowRows
+        rows={request.data || []}
+        estimate={108}
+        rowKey={person => person.id}
+        render={person => (
+          <Pressable
+            key={person.id}
+            accessibilityRole="button"
+            accessibilityLabel={'View profile of ' + person.name}
+            style={styles.card}
+            onPress={() => onOpenProfile(person.id)}
+          >
+            <Avatar
+              memberId={person.id}
+              name={person.name}
+              role={person.role}
+              profilePicture={person.picture}
+            />
+            <Text style={styles.postName}>{person.name}</Text>
+            <Text style={styles.mutedText}>
+              {roleInitial(person.role)} · {person.role}
+            </Text>
+          </Pressable>
+        )}
+      />
       {request.data?.length === 0 && (
         <Text style={styles.emptyTitle}>
           No {section.toLowerCase()} available
@@ -3286,17 +3360,21 @@ function TagsScreen({
       {tags?.length === 0 && (
         <Text style={styles.emptyTitle}>No {direction} tags</Text>
       )}
-      {tags?.map(tag => (
-        <TagRow
-          key={tag._id}
-          tag={tag}
-          token={token}
-          viewerId={viewerId}
-          received={received}
-          owner={profileUserId === viewerId}
-          onOpenProfile={onOpenProfile}
-        />
-      ))}
+      <WindowRows
+        rows={tags || []}
+        rowKey={tag => tag._id}
+        render={tag => (
+          <TagRow
+            key={tag._id}
+            tag={tag}
+            token={token}
+            viewerId={viewerId}
+            received={received}
+            owner={profileUserId === viewerId}
+            onOpenProfile={onOpenProfile}
+          />
+        )}
+      />
       {!request.refreshing && <RequestState state={request} subject="tags" />}
       <More list={request} label="Load more tags" />
     </RouteScroll>
@@ -3401,17 +3479,168 @@ function DiscoveryScreen({
   );
 }
 
-function BottomNav({screen, onNavigate}: {screen: Screen; onNavigate: (screen: Screen) => void}) { const items: Array<{screen: Screen; label: string; icon: string}> = [{screen: 'home', label: 'Home', icon: '⌂'}, {screen: 'search', label: 'Search', icon: '⌕'}, {screen: 'create', label: 'Create', icon: '+'}, {screen: 'messages', label: 'Messages', icon: '✉'}, {screen: 'notifications', label: 'Alerts', icon: '♧'}, {screen: 'profile', label: 'Profile', icon: '◯'}]; return <View style={styles.bottomNav}>{items.map(item => <Pressable key={item.screen} style={styles.bottomItem} onPress={() => onNavigate(item.screen)}><Text style={[styles.bottomIcon, screen === item.screen && styles.bottomActive]}>{item.icon}</Text>{item.screen === 'messages' && <Badge messages />}{item.screen === 'notifications' && <Badge />}<Text style={[styles.bottomLabel, screen === item.screen && styles.bottomActive]}>{item.label}</Text></Pressable>)}</View>; }
+function BottomNav({
+  screen,
+  onNavigate,
+}: {
+  screen: Screen;
+  onNavigate: (screen: Screen) => void;
+}) {
+  const { width, fontScale } = useWindowDimensions();
+  const compact = width < 390 * fontScale;
+  const { unread, count } = useInboxState();
+  const items: Array<{ screen: Screen; label: string; icon: string }> = [
+    { screen: 'home', label: 'Home', icon: '⌂' },
+    { screen: 'search', label: 'Search', icon: '⌕' },
+    { screen: 'create', label: 'Create', icon: '+' },
+    { screen: 'messages', label: 'Messages', icon: '✉' },
+    { screen: 'notifications', label: 'Alerts', icon: '♧' },
+    { screen: 'profile', label: 'Profile', icon: '◯' },
+  ];
+  return (
+    <View style={styles.bottomNav}>
+      {items.map(item => (
+        <Pressable
+          key={item.screen}
+          accessibilityRole="tab"
+          accessibilityState={{ selected: screen === item.screen }}
+          accessibilityLabel={item.label}
+          accessibilityValue={{
+            text:
+              item.screen === 'messages'
+                ? inboxTotal(unread || {}) + ' unread'
+                : item.screen === 'notifications'
+                ? count + ' unread'
+                : undefined,
+          }}
+          style={styles.bottomItem}
+          onPress={() => onNavigate(item.screen)}
+        >
+          <Text
+            style={[
+              styles.bottomIcon,
+              screen === item.screen && styles.bottomActive,
+            ]}
+            maxFontSizeMultiplier={1.4}
+          >
+            {item.icon}
+          </Text>
+          {item.screen === 'messages' && <Badge messages />}
+          {item.screen === 'notifications' && <Badge />}
+          <Text
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            style={[
+              styles.bottomLabel,
+              compact && styles.compactLabel,
+              screen === item.screen && styles.bottomActive,
+            ]}
+          >
+            {item.label}
+          </Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}
 
-function Drawer({onSelf,role, profilePicture, selected, onClose, onNavigate, onLogout}: {onSelf:()=>void;role: Role; profilePicture?: string | null; selected: Screen; onClose: () => void; onNavigate: (screen: Screen) => void; onLogout: () => void}) { return <View style={styles.drawerOverlay}><Pressable style={styles.drawerScrim} onPress={onClose} /><View style={styles.drawer}><View style={styles.drawerHeader}><Pressable accessibilityRole="button" accessibilityLabel="View my profile" onPress={onSelf}><Avatar name="You" role={role} profilePicture={profilePicture} small /></Pressable><View><Text style={styles.drawerTitle}>Thinkers</Text><Text style={[styles.drawerRole, {color: colors.roles[role]}]}>{roleInitial(role)} · {role}</Text></View><Pressable onPress={onClose}><Text style={styles.close}>×</Text></Pressable></View><ScrollView>{menuItems.map(item => <Pressable key={item.screen} style={[styles.drawerItem, selected === item.screen && styles.drawerItemActive]} onPress={() => onNavigate(item.screen)}><Text style={styles.drawerIcon}>{item.icon}</Text><Text style={styles.drawerLabel}>{item.label}</Text></Pressable>)}<Pressable style={styles.drawerItem} onPress={onLogout}><Text style={styles.drawerIcon}>↪</Text><Text style={styles.drawerLabel}>Logout</Text></Pressable></ScrollView></View></View>; }
-
+function Drawer({
+  onSelf,
+  role,
+  profilePicture,
+  selected,
+  onClose,
+  onNavigate,
+  onLogout,
+}: {
+  onSelf: () => void;
+  role: Role;
+  profilePicture?: string | null;
+  selected: Screen;
+  onClose: () => void;
+  onNavigate: (screen: Screen) => void;
+  onLogout: () => void;
+}) {
+  return (
+    <View accessibilityViewIsModal style={styles.drawerOverlay}>
+      <Pressable
+        accessible={false}
+        importantForAccessibility="no"
+        style={styles.drawerScrim}
+        onPress={onClose}
+      />
+      <View style={styles.drawer}>
+        <View style={styles.drawerHeader}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="View my profile"
+            onPress={onSelf}
+          >
+            <Avatar
+              name="You"
+              role={role}
+              profilePicture={profilePicture}
+              small
+            />
+          </Pressable>
+          <View style={styles.flex}>
+            <Text style={styles.drawerTitle}>Thinkers</Text>
+            <Text style={[styles.drawerRole, { color: colors.roles[role] }]}>
+              {roleInitial(role)} · {role}
+            </Text>
+          </View>
+          <Pressable
+            style={styles.headerTarget}
+            accessibilityRole="button"
+            accessibilityLabel="Close menu"
+            onPress={onClose}
+          >
+            <Text style={styles.close}>×</Text>
+          </Pressable>
+        </View>
+        <ScrollView>
+          {menuItems.map(item => (
+            <Pressable
+              key={item.screen}
+              accessibilityRole="button"
+              accessibilityLabel={item.label}
+              accessibilityState={{ selected: selected === item.screen }}
+              style={[
+                styles.drawerItem,
+                selected === item.screen && styles.drawerItemActive,
+              ]}
+              onPress={() => onNavigate(item.screen)}
+            >
+              <Text style={styles.drawerIcon}>{item.icon}</Text>
+              <Text style={styles.drawerLabel}>{item.label}</Text>
+            </Pressable>
+          ))}
+          <Pressable
+            style={styles.drawerItem}
+            accessibilityRole="button"
+            accessibilityLabel="Logout"
+            onPress={onLogout}
+          >
+            <Text style={styles.drawerIcon}>↪</Text>
+            <Text style={styles.drawerLabel}>Logout</Text>
+          </Pressable>
+        </ScrollView>
+      </View>
+    </View>
+  );
+}
 
 const styles = StyleSheet.create({
+  moreTarget:{minHeight:48,justifyContent:'center',alignSelf:'flex-start'},
+  searchRow:{flexDirection:'row',alignItems:'center',gap:12},
+  headerTarget:{minHeight:48,minWidth:48,justifyContent:'center',alignItems:'center'},
+  headerTitle:{flex:1,minWidth:0,alignItems:'center'}, compactLabel:{fontSize:10},
+  greetingCopy:{flexGrow:1,flexShrink:1,minWidth:160},
   sharer:{flexDirection:'row',alignItems:'center',gap:6,paddingBottom:9,marginBottom:10,borderBottomWidth:1,borderBottomColor:colors.border},
   postTitle:{fontSize:16,fontWeight:'700',color:colors.navy,marginBottom:6},
-  postAction:{flexDirection:'row',alignItems:'center',minHeight:44,flexBasis:'32%',minWidth:91,justifyContent:'center',flexGrow:1},
-  actionLabel:{minHeight:44,justifyContent:'center',flexShrink:1,paddingHorizontal:3},
-  countTarget:{minHeight:44,minWidth:32,justifyContent:'center',alignItems:'center'},
+  postAction: {flexDirection:'row',alignItems:'center',minHeight:48,flexBasis:'32%',minWidth:115,justifyContent:'center',flexGrow:1},
+  actionLabel: {minHeight:48,minWidth:48,flexShrink:1,justifyContent:'center',alignItems:'center',paddingHorizontal:3},
+  countTarget: {minHeight:48,minWidth:48,alignItems:'center',justifyContent:'center'},
   complimentComposer: {marginTop: 12},
   complimentButtons: {flexDirection:'row',alignItems:'center',justifyContent:'flex-end',columnGap:14},
   replyButton: {minHeight:44,justifyContent:'center',alignSelf:'flex-start'},
@@ -3419,7 +3648,7 @@ const styles = StyleSheet.create({
   complimentError: {color:colors.danger,fontSize:14,marginTop:6},
   avatarRing: {borderWidth: 2},
   avatarNoRing: {borderWidth: 0},
-  searchResultText: {marginLeft: 48, marginTop: -38},
+  searchResultText: {flex:1},
   selectedContact: {borderColor: colors.primary, backgroundColor: '#EEF0FF'},
   messageFooter: {backgroundColor: colors.surface, paddingTop: 8, paddingHorizontal: 14, borderTopWidth: 1, borderTopColor: colors.border},
   retryRow: {flexDirection: 'row', alignItems: 'center', gap: 8},
@@ -3427,25 +3656,25 @@ const styles = StyleSheet.create({
 
   profileFieldImage: {width: 180, height: 120, borderRadius: 10, backgroundColor: '#EEF0F6', marginVertical: 6},
   profileTabsTitle: {fontSize: 16, fontWeight: '900', color: colors.navy, marginBottom: 3}, profileTabsHint: {fontSize: 11, color: colors.muted, marginBottom: 8},
-  actionMenu: {backgroundColor: colors.background, borderRadius: 10, padding: 10, marginBottom: 10, borderWidth: 1, borderColor: colors.border}, menuAction: {fontSize: 13, color: colors.primary, fontWeight: '800', paddingVertical: 8},
+  actionMenu: {backgroundColor: colors.background, borderRadius: 10, padding: 10, marginBottom: 10, borderWidth: 1, borderColor: colors.border}, menuAction: {minHeight:48,justifyContent:'center',fontSize: 13, color: colors.primary, fontWeight: '800', paddingVertical: 8},
   safeArea: {flex: 1, backgroundColor: colors.background}, appRoot: {flex: 1, backgroundColor: colors.background}, content: {flex: 1}, flex: {flex: 1}, loadingScreen: {flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24}, loadingIndicator: {marginVertical: 18},
-  header: {height: 68, backgroundColor: colors.primary, paddingHorizontal: 18, flexDirection: 'row', alignItems: 'center', gap: 14}, headerBrand: {fontSize: 21, fontWeight: '800', color: colors.surface}, headerRole: {fontSize: 11, fontWeight: '700', marginTop: 2}, headerIcon: {fontSize: 25, color: colors.surface}, headerActions: {marginLeft: 'auto', flexDirection: 'row', gap: 18},
+  header: {minHeight: 64, backgroundColor: colors.primary, paddingHorizontal: 6, flexDirection: 'row', alignItems: 'center', paddingVertical:4}, headerBrand: {fontSize: 21, fontWeight: '800', color: colors.surface}, headerRole: {fontSize:12,fontWeight:'700',color:colors.surface}, headerIcon: {fontSize: 25, color: colors.surface}, headerActions: {flexDirection: 'row', minWidth: 48},
   contentType: {paddingHorizontal: 14, paddingVertical: 10, borderRadius: 10, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border}, contentTypeActive: {backgroundColor: colors.primary, borderColor: colors.primary}, contentTypeText: {color: colors.text, fontWeight: '700', fontSize: 12}, contentTypeTextActive: {color: colors.surface, fontWeight: '700', fontSize: 12},
-  screenPad: {padding: 18, paddingBottom: 28}, eyebrow: {fontSize: 11, fontWeight: '800', letterSpacing: 1, color: colors.muted}, screenHeading: {fontSize: 25, fontWeight: '800', color: colors.navy, marginTop: 4}, screenSubheading: {fontSize: 14, color: colors.muted, lineHeight: 20, marginTop: 6, marginBottom: 16}, sectionTitle: {fontSize: 18, fontWeight: '800', color: colors.navy, marginTop: 20, marginBottom: 10}, sectionHint: {fontSize: 12, color: colors.muted, marginBottom: 12}, greetingRow: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16}, roleBadge: {paddingHorizontal: 10, paddingVertical: 7, borderRadius: 99}, roleBadgeText: {fontSize: 12, fontWeight: '800'},
-  createPrompt: {backgroundColor: colors.surface, borderRadius: 16, padding: 12, flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderColor: colors.border, marginBottom: 16}, avatar: {width: 38, height: 38, borderRadius: 19, backgroundColor: '#E9ECFF', justifyContent: 'center', alignItems: 'center', marginRight: 10}, avatarImage: {width: '100%', height: '100%', borderRadius: 19}, avatarImageSmall: {width: '100%', height: '100%', borderRadius: 22}, avatarText: {fontSize: 16, color: colors.primary, fontWeight: '800'}, promptText: {flex: 1, color: colors.muted, fontSize: 13}, addText: {fontSize: 25, color: colors.primary}, tabRow: {flexDirection: 'row', gap: 7, marginBottom: 8}, feedTab: {paddingHorizontal: 10, paddingVertical: 8, borderRadius: 10, backgroundColor: '#EEF0F6'}, feedTabActive: {backgroundColor: colors.primary}, feedTabText: {fontSize: 11, color: colors.text, fontWeight: '700'}, feedTabTextActive: {color: colors.surface},
-  card: {backgroundColor: colors.surface, borderRadius: 16, padding: 14, marginBottom: 12, borderWidth: 1, borderColor: colors.border}, postHeaderRow: {flexDirection: 'row', alignItems: 'center', marginBottom: 10}, postHeader: {flexDirection: 'row', alignItems: 'center'}, postHeaderAuthor: {flex: 1, minWidth: 0}, postName: {fontSize: 14, fontWeight: '800', color: colors.navy}, postMeta: {fontSize: 11, color: colors.muted, marginTop: 3}, postTypeLabel: {fontSize: 11, color: colors.primary, fontWeight: '800', marginTop: 3}, moreButton: {marginLeft: 6, paddingHorizontal: 2, paddingVertical: 4, width: 30, alignItems: 'center', justifyContent: 'center'}, more: {color: colors.muted, fontWeight: '800', letterSpacing: 1}, postText: {fontSize: 14, color: colors.text, lineHeight: 20}, postLink: {color: colors.primary, textDecorationLine: 'underline'}, readMore: {color: colors.primary, fontWeight: '800', fontSize: 12, marginTop: 6}, actionRow: {flexDirection: 'row', alignItems:'center',flexWrap:'wrap',columnGap:2,justifyContent: 'space-between', marginTop: 14, paddingTop: 4, borderTopWidth: 1, borderTopColor: '#F0F1F4'}, action: {fontSize: 12, color: colors.muted, fontWeight: '700'}, commentBox: {marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: colors.border}, commentInput: {backgroundColor: colors.background, borderRadius: 10, paddingHorizontal: 12, minHeight: 42, color: colors.text}, commentButton: {alignSelf: 'flex-end', backgroundColor: colors.primary, borderRadius: 9, paddingHorizontal: 16, paddingVertical: 9, marginTop: 7}, commentButtonText: {color: colors.surface, fontWeight: '800'}, commentText: {fontSize: 12, color: colors.text, lineHeight: 17, marginTop: 9}, commentAuthor: {fontWeight: '800', color: colors.navy}, profileDataCard: {backgroundColor: colors.surface, borderRadius: 16, borderWidth: 1, borderColor: colors.border, padding: 14, marginTop: 14}, profileDataRow: {flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: colors.border}, profileDataLabel: {fontSize: 12, color: colors.muted, fontWeight: '700'}, profileDataValue: {fontSize: 12, color: colors.text, maxWidth: '58%', textAlign: 'right'}, profileDataValueWide: {fontSize: 13, color: colors.text, lineHeight: 19}, profileTabsCard: {backgroundColor: colors.surface, borderRadius: 16, borderWidth: 1, borderColor: colors.border, padding: 12, marginTop: 14}, profileTabRow: {gap: 8, paddingVertical: 4}, profileTabButton: {paddingHorizontal: 12, paddingVertical: 9, borderRadius: 10, backgroundColor: '#EEF0F6'}, profileTabButtonActive: {backgroundColor: colors.primary}, profileTabButtonText: {fontSize: 11, color: colors.text, fontWeight: '700'}, profileTabButtonTextActive: {color: colors.surface}, profileTabLoader: {marginVertical: 22}, profileTabData: {marginTop: 10}, profileFieldBlock: {paddingVertical: 9, borderBottomWidth: 1, borderBottomColor: colors.border}, profileFieldInput: {backgroundColor: colors.background, borderRadius: 9, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 10, minHeight: 42, marginTop: 5, color: colors.text}, editProfileImage: {alignItems: 'center', marginVertical: 10}, mediaPlaceholder: {height: 130, backgroundColor: '#DDE5F8', borderRadius: 12, justifyContent: 'center', alignItems: 'center', marginTop: 12}, videoLarge: {height: 190, backgroundColor: '#CBD5F4', borderRadius: 16, justifyContent: 'center', alignItems: 'center', marginVertical: 14}, playCircle: {fontSize: 34, color: colors.primary}, mediaText: {fontSize: 12, color: colors.navy, fontWeight: '800', marginTop: 6},
-  searchInput: {backgroundColor: colors.surface, borderRadius: 12, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 14, height: 46, color: colors.text, marginBottom: 18}, input: {backgroundColor: colors.surface, borderRadius: 12, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 13, minHeight: 46, color: colors.text, marginBottom: 14}, multiline: {minHeight: 120, paddingTop: 12}, fieldLabel: {fontSize: 12, fontWeight: '800', color: colors.navy, marginBottom: 7, marginTop: 8}, chipRow: {flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10}, chip: {backgroundColor: '#EEF0F6', borderRadius: 99, paddingHorizontal: 11, paddingVertical: 8, fontSize: 11, color: colors.text, fontWeight: '700'}, filterCard: {backgroundColor: colors.surface, borderRadius: 14, borderWidth: 1, borderColor: colors.border, padding: 13, gap: 13}, filterText: {fontSize: 13, color: colors.text}, buttonRow: {flexDirection: 'row', gap: 10, marginTop: 8}, primaryButtonSmall: {flex: 1, backgroundColor: colors.action, paddingVertical: 14, borderRadius: 12, alignItems: 'center'}, secondaryButton: {borderWidth: 1, borderColor: colors.primary, paddingVertical: 13, borderRadius: 12, alignItems: 'center', paddingHorizontal: 20}, secondaryButtonText: {color: colors.primary, fontWeight: '800'}, infoBox: {backgroundColor: '#E8F2FF', padding: 12, borderRadius: 12, marginBottom: 8}, infoText: {fontSize: 12, color: colors.navy, lineHeight: 18},
-  groupTitle: {fontSize: 13, fontWeight: '800', color: colors.navy, paddingVertical: 10}, recipientRow: {flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 32}, followButton: {minWidth: 164, paddingHorizontal: 20}, contactCard: {width: 220, marginRight: 10}, messageRow: {backgroundColor: colors.surface, borderRadius: 14, padding: 12, flexDirection: 'row', alignItems: 'center', marginBottom: 8, borderWidth: 1, borderColor: colors.border}, onlineDot: {position: 'absolute', width: 10, height: 10, borderRadius: 5, backgroundColor: colors.success, bottom: 0, right: 1, borderWidth: 2, borderColor: colors.surface}, mutedText: {fontSize: 12, color: colors.muted, lineHeight: 18}, composer: {paddingVertical: 10, backgroundColor: colors.surface, flexDirection: 'row', alignItems: 'center'}, composerInput: {flex: 1, backgroundColor: colors.background, borderRadius: 22, paddingHorizontal: 15, height: 44, color: colors.text}, sendButton: {width: 42, height: 42, borderRadius: 21, backgroundColor: colors.primary, justifyContent: 'center', alignItems: 'center', marginLeft: 8}, sendText: {color: colors.surface, fontSize: 18},
+  screenPad: {padding: 18, paddingBottom: 28}, eyebrow: {fontSize: 11, fontWeight: '800', letterSpacing: 1, color: colors.muted}, screenHeading: {fontSize: 25, fontWeight: '800', color: colors.navy, marginTop: 4}, screenSubheading: {fontSize: 14, color: colors.muted, lineHeight: 20, marginTop: 6, marginBottom: 16}, sectionTitle: {fontSize: 18, fontWeight: '800', color: colors.navy, marginTop: 20, marginBottom: 10}, sectionHint: {fontSize: 12, color: colors.muted, marginBottom: 12}, greetingRow: {flexDirection: 'row',flexWrap:'wrap',gap:6, alignItems: 'center', justifyContent: 'space-between', marginBottom: 16}, roleBadge: {paddingHorizontal: 10, paddingVertical: 7, borderRadius: 99}, roleBadgeText: {fontSize: 12, fontWeight: '800'},
+  createPrompt: {backgroundColor: colors.surface, borderRadius: 16, padding: 12, flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderColor: colors.border, marginBottom: 16}, avatar: {width: 38, height: 38, borderRadius: 19, backgroundColor: '#E9ECFF', justifyContent: 'center', alignItems: 'center', marginRight: 10}, avatarImage: {width: '100%', height: '100%', borderRadius: 19}, avatarImageSmall: {width: '100%', height: '100%', borderRadius: 22}, avatarText: {fontSize: 16, color: colors.primary, fontWeight: '800'}, promptText: {flex: 1, color: colors.muted, fontSize: 13}, addText: {fontSize: 25, color: colors.primary}, tabRow: {flexDirection:'row',flexWrap:'wrap',gap:7,marginBottom:8}, feedTab: {minHeight:48,justifyContent:'center',paddingHorizontal: 10, paddingVertical: 8, borderRadius: 10, backgroundColor: '#EEF0F6'}, feedTabActive: {backgroundColor: colors.primary}, feedTabText: {fontSize: 11, color: colors.text, fontWeight: '700'}, feedTabTextActive: {color: colors.surface},
+  card: {backgroundColor: colors.surface, borderRadius: 16, padding: 14, marginBottom: 12, borderWidth: 1, borderColor: colors.border}, postHeaderRow: {flexDirection: 'row', alignItems: 'center', marginBottom: 10}, postHeader: {flexDirection: 'row', alignItems: 'center'}, postHeaderAuthor: {flex: 1, minWidth: 0}, postName: {fontSize: 14, fontWeight: '800', color: colors.navy}, postMeta: {fontSize: 11, color: colors.muted, marginTop: 3}, postTypeLabel: {fontSize: 11, color: colors.primary, fontWeight: '800', marginTop: 3}, moreButton: {minHeight:48,width:48,alignItems:'center',justifyContent:'center'}, more: {color: colors.muted, fontWeight: '800', letterSpacing: 1}, postText: {fontSize: 14, color: colors.text, lineHeight: 20}, postLink: {color: colors.primary, textDecorationLine: 'underline'}, readMore: {color: colors.primary, fontWeight: '800', fontSize: 12, marginTop: 6}, actionRow: {flexDirection: 'row', alignItems:'center',flexWrap:'wrap',columnGap:2,justifyContent: 'space-between', marginTop: 14, paddingTop: 4, borderTopWidth: 1, borderTopColor: '#F0F1F4'}, action: {fontSize: 12, color: colors.muted, fontWeight: '700'}, commentBox: {marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: colors.border}, commentInput: {backgroundColor: colors.background, borderRadius: 10, paddingHorizontal: 12, minHeight: 42, color: colors.text}, commentButton: {alignSelf: 'flex-end', backgroundColor: colors.primary, borderRadius: 9, paddingHorizontal: 16, paddingVertical: 9, marginTop: 7}, commentButtonText: {color: colors.surface, fontWeight: '800'}, commentText: {fontSize: 12, color: colors.text, lineHeight: 17, marginTop: 9}, commentAuthor: {fontWeight: '800', color: colors.navy}, profileDataCard: {backgroundColor: colors.surface, borderRadius: 16, borderWidth: 1, borderColor: colors.border, padding: 14, marginTop: 14}, profileDataRow: {flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: colors.border}, profileDataLabel: {fontSize: 12, color: colors.muted, fontWeight: '700'}, profileDataValue: {fontSize: 12, color: colors.text, maxWidth: '58%', textAlign: 'right'}, profileDataValueWide: {fontSize: 13, color: colors.text, lineHeight: 19}, profileTabsCard: {backgroundColor: colors.surface, borderRadius: 16, borderWidth: 1, borderColor: colors.border, padding: 12, marginTop: 14}, profileTabRow: {gap: 8, paddingVertical: 4}, profileTabButton: {minHeight:48,justifyContent:'center',paddingHorizontal: 12, paddingVertical: 9, borderRadius: 10, backgroundColor: '#EEF0F6'}, profileTabButtonActive: {backgroundColor: colors.primary}, profileTabButtonText: {fontSize: 11, color: colors.text, fontWeight: '700'}, profileTabButtonTextActive: {color: colors.surface}, profileTabLoader: {marginVertical: 22}, profileTabData: {marginTop: 10}, profileFieldBlock: {paddingVertical: 9, borderBottomWidth: 1, borderBottomColor: colors.border}, profileFieldInput: {backgroundColor: colors.background, borderRadius: 9, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 10, minHeight: 42, marginTop: 5, color: colors.text}, editProfileImage: {alignItems: 'center', marginVertical: 10}, mediaPlaceholder: {height: 130, backgroundColor: '#DDE5F8', borderRadius: 12, justifyContent: 'center', alignItems: 'center', marginTop: 12}, videoLarge: {height: 190, backgroundColor: '#CBD5F4', borderRadius: 16, justifyContent: 'center', alignItems: 'center', marginVertical: 14}, playCircle: {fontSize: 34, color: colors.primary}, mediaText: {fontSize: 12, color: colors.navy, fontWeight: '800', marginTop: 6},
+  searchInput: {backgroundColor: colors.surface, borderRadius: 12, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 14, minHeight: 48, color: colors.text, marginBottom: 18}, input: {backgroundColor: colors.surface, borderRadius: 12, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 13, minHeight: 48, color: colors.text, marginBottom: 14}, multiline: {minHeight: 120, paddingTop: 12}, fieldLabel: {fontSize: 12, fontWeight: '800', color: colors.navy, marginBottom: 7, marginTop: 8}, chipRow: {flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10}, chip: {backgroundColor: '#EEF0F6', borderRadius: 99, paddingHorizontal: 11, paddingVertical: 8, fontSize: 11, color: colors.text, fontWeight: '700'}, filterCard: {backgroundColor: colors.surface, borderRadius: 14, borderWidth: 1, borderColor: colors.border, padding: 13, gap: 13}, filterText: {fontSize: 13, color: colors.text}, buttonRow: {flexDirection: 'row', gap: 10, marginTop: 8}, primaryButtonSmall: {flex: 1, backgroundColor: colors.action, paddingVertical: 14, borderRadius: 12, alignItems: 'center'}, secondaryButton: {minHeight:48,justifyContent:'center',borderWidth: 1, borderColor: colors.primary, paddingVertical: 13, borderRadius: 12, alignItems: 'center', paddingHorizontal: 20}, secondaryButtonText: {color: colors.primary, fontWeight: '800'}, infoBox: {backgroundColor: '#E8F2FF', padding: 12, borderRadius: 12, marginBottom: 8}, infoText: {fontSize: 12, color: colors.navy, lineHeight: 18},
+  groupTitle: {fontSize: 13, fontWeight: '800', color: colors.navy, paddingVertical: 10}, recipientRow: {flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 32}, followButton: {minWidth: 164, paddingHorizontal: 20}, contactCard: {width: 220, marginRight: 10}, messageRow: {backgroundColor: colors.surface, borderRadius: 14, padding: 12, flexDirection: 'row', alignItems: 'center', marginBottom: 8, borderWidth: 1, borderColor: colors.border}, onlineDot: {position: 'absolute', width: 10, height: 10, borderRadius: 5, backgroundColor: colors.success, bottom: 0, right: 1, borderWidth: 2, borderColor: colors.surface}, mutedText: {fontSize: 12, color: colors.muted, lineHeight: 18}, composer: {paddingVertical: 10, backgroundColor: colors.surface, flexDirection: 'row', alignItems: 'center'}, composerInput: {flex: 1, backgroundColor: colors.background, borderRadius: 22, paddingHorizontal: 15, minHeight: 48, color: colors.text}, sendButton: {width: 48, height: 48, borderRadius: 24, backgroundColor: colors.primary, justifyContent: 'center', alignItems: 'center', marginLeft: 8}, sendText: {color: colors.surface, fontSize: 18},
   notificationRow: {backgroundColor: colors.surface, borderRadius: 14, padding: 13, flexDirection: 'row', alignItems: 'center', marginBottom: 8, borderWidth: 1, borderColor: colors.border}, notificationIcon: {fontSize: 22, color: colors.primary, marginRight: 12}, unreadDot: {width: 8, height: 8, borderRadius: 4, backgroundColor: colors.action}, emptyState: {padding: 26, alignItems: 'center', justifyContent: 'center', flex: 1}, emptyTitle: {fontSize: 18, fontWeight: '800', color: colors.navy, marginBottom: 6},
-  profileHero: {backgroundColor: colors.surface, borderRadius: 18, alignItems: 'center', padding: 20, borderWidth: 1, borderColor: colors.border}, profileAvatar: {width: 88, height: 88, borderRadius: 44, borderWidth: 4, backgroundColor: '#EEF0FF', justifyContent: 'center', alignItems: 'center', marginBottom: 10}, profileAvatarImage: {width: '100%', height: '100%', borderRadius: 44}, profileAvatarText: {fontSize: 32, color: colors.primary, fontWeight: '800'}, profileGrid: {flexDirection: 'row', flexWrap: 'wrap', gap: 9}, profileItem: {width: '48%', backgroundColor: colors.surface, borderRadius: 14, padding: 13, borderWidth: 1, borderColor: colors.border}, profileItemIcon: {fontSize: 20, color: colors.primary}, profileItemText: {fontSize: 13, color: colors.navy, fontWeight: '800', marginTop: 5, marginBottom: 3}, upgradeCard: {backgroundColor: '#E9ECFF', padding: 16, borderRadius: 16, marginTop: 16, marginBottom: 14}, upgradeTitle: {fontSize: 16, color: colors.primaryDark, fontWeight: '800', marginBottom: 4}, mediaGrid: {flexDirection: 'row', flexWrap: 'wrap', gap: 10}, mediaTile: {width: '48%', backgroundColor: colors.surface, borderRadius: 14, padding: 18, borderWidth: 1, borderColor: colors.border, minHeight: 130}, mediaTileIcon: {fontSize: 30, color: colors.primary, marginBottom: 14},
+  profileHero: {backgroundColor: colors.surface, borderRadius: 18, alignItems: 'center', padding: 20, borderWidth: 1, borderColor: colors.border}, profileAvatar: {width: 88, height: 88, borderRadius: 44, borderWidth: 4, backgroundColor: '#EEF0FF', justifyContent: 'center', alignItems: 'center', marginBottom: 10}, profileAvatarImage: {width: '100%', height: '100%', borderRadius: 44}, profileAvatarText: {fontSize: 32, color: colors.primary, fontWeight: '800'}, profileGrid: {marginBottom:16,flexDirection: 'row', flexWrap: 'wrap', gap: 9}, profileItem: {flexBasis:132, flexGrow:1, flexShrink:1, backgroundColor:colors.surface,borderRadius:14,padding:13,borderWidth:1,borderColor:colors.border}, profileItemIcon: {fontSize: 20, color: colors.primary}, profileItemText: {fontSize: 13, color: colors.navy, fontWeight: '800', marginTop: 5, marginBottom: 3}, upgradeCard: {backgroundColor: '#E9ECFF', padding: 16, borderRadius: 16, marginTop: 16, marginBottom: 14}, upgradeTitle: {fontSize: 16, color: colors.primaryDark, fontWeight: '800', marginBottom: 4}, mediaGrid: {flexDirection: 'row', flexWrap: 'wrap', gap: 10}, mediaTile: {width: '48%', backgroundColor: colors.surface, borderRadius: 14, padding: 18, borderWidth: 1, borderColor: colors.border, minHeight: 130}, mediaTileIcon: {fontSize: 30, color: colors.primary, marginBottom: 14},
   loadMoreButton: {alignSelf: 'center', backgroundColor: colors.primary, borderRadius: 12, paddingHorizontal: 24, paddingVertical: 12, marginVertical: 10}, loadMoreText: {color: colors.surface, fontWeight: '800'}, actionCount: {fontSize: 12, color: colors.primary, fontWeight: '800', paddingHorizontal: 3}, actionUserRow: {flexDirection: 'row', alignItems: 'center', paddingVertical: 11, borderBottomWidth: 1, borderBottomColor: colors.border},
-  bottomNav: {height: 70, borderTopWidth: 1, borderTopColor: colors.border, backgroundColor: colors.surface, flexDirection: 'row', justifyContent: 'space-around', alignItems: 'center'}, bottomItem: {alignItems: 'center', minWidth: 45}, bottomIcon: {fontSize: 20, color: colors.muted, marginBottom: 3}, bottomLabel: {fontSize: 10, color: colors.muted, fontWeight: '700'}, bottomActive: {color: colors.primary, fontWeight: '900'},
-  drawerOverlay: {position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, flexDirection: 'row', zIndex: 20}, drawerScrim: {flex: 1, backgroundColor: 'rgba(0,0,0,0.35)'}, drawer: {width: '82%', backgroundColor: colors.surface, paddingTop: 24, paddingHorizontal: 16, elevation: 8}, drawerHeader: {flexDirection: 'row', alignItems: 'center', paddingBottom: 18, borderBottomWidth: 1, borderBottomColor: colors.border, marginBottom: 8}, profileAvatarSmall: {width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', marginRight: 10}, drawerTitle: {fontSize: 18, fontWeight: '800', color: colors.navy}, drawerRole: {fontSize: 11, fontWeight: '800', marginTop: 2}, close: {fontSize: 26, color: colors.muted, marginLeft: 'auto'}, drawerItem: {flexDirection: 'row', alignItems: 'center', paddingVertical: 13, paddingHorizontal: 10, borderRadius: 10}, drawerItemActive: {backgroundColor: '#EEF0FF'}, drawerIcon: {width: 28, fontSize: 19, color: colors.primary}, drawerLabel: {fontSize: 14, color: colors.navy, fontWeight: '700'},
-  authRoot: {flex: 1, backgroundColor: colors.background}, authScroll: {padding: 22, paddingTop: 42, alignItems: 'stretch'}, logoImage: {alignSelf: 'center', width: 190, height: 82, marginBottom: 8}, brand: {fontSize: 30, color: colors.navy, fontWeight: '900', textAlign: 'center', marginTop: 4}, authWelcome: {fontSize: 14, color: colors.muted, textAlign: 'center', marginTop: 6, marginBottom: 22}, authCard: {backgroundColor: colors.surface, borderRadius: 20, padding: 18, borderWidth: 1, borderColor: colors.border}, title: {fontSize: 24, color: colors.navy, fontWeight: '800', marginBottom: 10}, primaryButton: {backgroundColor: colors.action, borderRadius: 12, paddingVertical: 14, alignItems: 'center', marginTop: 6, marginBottom: 10}, buttonDisabled: {opacity: 0.65}, primaryButtonText: {color: colors.surface, fontSize: 14, fontWeight: '800'}, linkText: {color: colors.primary, fontWeight: '800', textAlign: 'center', paddingVertical: 8}, switchText: {color: colors.navy, textAlign: 'center', fontWeight: '700', marginTop: 10}, roleRow: {flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 4}, rolePill: {borderWidth: 1, borderColor: colors.border, borderRadius: 99, paddingHorizontal: 11, paddingVertical: 9, backgroundColor: colors.surface}, rolePillText: {fontSize: 11, color: colors.text, fontWeight: '700'}, roleDescription: {fontSize: 12, color: colors.muted, lineHeight: 18, marginBottom: 6}, authFooter: {fontSize: 11, color: colors.muted, textAlign: 'center', marginTop: 18},
+  bottomNav: {minHeight:64, paddingVertical:4,borderTopWidth:1,borderTopColor:colors.border,backgroundColor:colors.surface,flexDirection:'row',alignItems:'stretch'}, bottomItem: {alignItems:'center',justifyContent:'center',minHeight:48,flex:1}, bottomIcon: {fontSize: 20, color: colors.muted, marginBottom: 3}, bottomLabel: {fontSize:11,color:colors.muted,fontWeight:'700',textAlign:'center',maxWidth:'100%'}, bottomActive: {color: colors.primary, fontWeight: '900'},
+  drawerOverlay: {position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, flexDirection: 'row', zIndex: 20}, drawerScrim: {flex: 1, backgroundColor: 'rgba(0,0,0,0.35)'}, drawer: {width: '86%',maxWidth:400, backgroundColor: colors.surface, paddingTop: 24, paddingHorizontal: 16, elevation: 8}, drawerHeader: {flexDirection: 'row', alignItems: 'center', paddingBottom: 18, borderBottomWidth: 1, borderBottomColor: colors.border, marginBottom: 8}, profileAvatarSmall: {width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', marginRight: 10}, drawerTitle: {fontSize: 18, fontWeight: '800', color: colors.navy}, drawerRole: {fontSize: 11, fontWeight: '800', marginTop: 2}, close: {fontSize: 26, color: colors.muted, marginLeft: 'auto'}, drawerItem: {minHeight:48,justifyContent:'center',flexDirection: 'row', alignItems: 'center', paddingVertical: 13, paddingHorizontal: 10, borderRadius: 10}, drawerItemActive: {backgroundColor: '#EEF0FF'}, drawerIcon: {width: 28, fontSize: 19, color: colors.primary}, drawerLabel: {flexShrink:1,fontSize: 14, color: colors.navy, fontWeight: '700'},
+  authRoot: {flex: 1, backgroundColor: colors.background}, authScroll: {padding: 22, paddingTop: 42, alignItems: 'stretch'}, logoImage: {alignSelf: 'center', width: 190, height: 82, marginBottom: 8}, brand: {fontSize: 30, color: colors.navy, fontWeight: '900', textAlign: 'center', marginTop: 4}, authWelcome: {fontSize: 14, color: colors.muted, textAlign: 'center', marginTop: 6, marginBottom: 22}, authCard: {backgroundColor: colors.surface, borderRadius: 20, padding: 18, borderWidth: 1, borderColor: colors.border}, title: {fontSize: 24, color: colors.navy, fontWeight: '800', marginBottom: 10}, primaryButton: {backgroundColor: colors.action, borderRadius: 12, paddingVertical: 14, alignItems: 'center', marginTop: 6, marginBottom: 10}, buttonDisabled: {opacity: 0.65}, primaryButtonText: {color: colors.surface, fontSize: 14, fontWeight: '800'}, linkText: {minHeight:48,justifyContent:'center',color: colors.primary, fontWeight: '800', textAlign: 'center', paddingVertical: 8}, switchText: {color: colors.navy, textAlign: 'center', fontWeight: '700', marginTop: 10}, roleRow: {flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 4}, rolePill: {borderWidth: 1, borderColor: colors.border, borderRadius: 99, paddingHorizontal: 11, paddingVertical: 9, backgroundColor: colors.surface}, rolePillText: {fontSize: 11, color: colors.text, fontWeight: '700'}, roleDescription: {fontSize: 12, color: colors.muted, lineHeight: 18, marginBottom: 6}, authFooter: {fontSize: 11, color: colors.muted, textAlign: 'center', marginTop: 18},
 });
 
 function App() {
-  return <SafeAreaProvider><AppContent /></SafeAreaProvider>;
+  return <SafeAreaProvider><KeyboardAvoidingView style={styles.flex} enabled={Platform.OS === "android"} behavior="padding"><AppContent /></KeyboardAvoidingView></SafeAreaProvider>;
 }
 
 export default App;

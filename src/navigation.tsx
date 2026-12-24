@@ -1,3 +1,4 @@
+import { Viewport, makeViewport } from './WindowRows';
 import type { Contact } from './api';
 import React, {
   createContext,
@@ -135,6 +136,7 @@ export function RouteScroll({
   const ownRef = useRef<React.ElementRef<typeof ScrollView>>(null);
   const ref = scrollRef || ownRef;
   const target = useRef(Number(entry?.values.get('offset') || 0));
+  const [bounds] = useState(() => makeViewport(target.current));
   const viewport = useRef(0);
   const content = useRef(0);
   function restore() {
@@ -148,32 +150,45 @@ export function RouteScroll({
     target.current = 0;
   }
   return (
-    <ScrollView
-      {...props}
-      ref={ref}
-      scrollEventThrottle={32}
-      onLayout={event => {
-        viewport.current = event.nativeEvent.layout.height;
-        restore();
-        onLayout?.(event);
-      }}
-      onContentSizeChange={(width, height) => {
-        content.current = height;
-        restore();
-        onContentSizeChange?.(width, height);
-      }}
-      onScrollBeginDrag={event => {
-        target.current = 0;
-        props.onScrollBeginDrag?.(event);
-      }}
-      onScroll={event => {
-        if (!target.current)
-          entry?.values.set(
-            'offset',
-            Math.max(0, event.nativeEvent.contentOffset.y),
-          );
-        onScroll?.(event);
-      }}
-    />
+    <Viewport.Provider value={bounds}>
+      <ScrollView
+        {...props}
+        ref={ref}
+        scrollEventThrottle={32}
+        onLayout={event => {
+          viewport.current = event.nativeEvent.layout.height;
+          bounds.height = viewport.current;
+          ref.current?.measureInWindow?.((_x, y) => {
+            bounds.top = y;
+            bounds.notify();
+          });
+          bounds.notify();
+          restore();
+          onLayout?.(event);
+        }}
+        onContentSizeChange={(width, height) => {
+          content.current = height;
+          restore();
+          bounds.notify();
+          onContentSizeChange?.(width, height);
+        }}
+        onScrollBeginDrag={event => {
+          target.current = 0;
+          props.onScrollBeginDrag?.(event);
+        }}
+        onScroll={event => {
+          if (!target.current)
+            entry?.values.set(
+              'offset',
+              Math.max(0, event.nativeEvent.contentOffset.y),
+            );
+          if (!target.current) {
+            bounds.offset = Math.max(0, event.nativeEvent.contentOffset.y);
+            bounds.notify();
+          }
+          onScroll?.(event);
+        }}
+      />
+    </Viewport.Provider>
   );
 }

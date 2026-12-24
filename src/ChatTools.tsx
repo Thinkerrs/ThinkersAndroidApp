@@ -1,5 +1,12 @@
 import React, { useRef, useState } from 'react';
-import { Pressable, Text, View, StyleSheet, TextInput } from 'react-native';
+import {
+  Keyboard,
+  Pressable,
+  Text,
+  View,
+  StyleSheet,
+  TextInput,
+} from 'react-native';
 import type { useMessageThreads } from './useMessageThreads';
 import { colors } from './theme';
 
@@ -187,7 +194,7 @@ export function ChatTools({
           ))}
         </View>
       )}
-      <View style={s.row}>
+      <View style={[s.row, s.wrap]}>
         {marks.map(([name, icon, marker]) => (
           <Tool
             key={name}
@@ -200,7 +207,10 @@ export function ChatTools({
         <Tool
           name="Emoji"
           icon="🙂"
-          press={() => toggle(!open)}
+          press={() => {
+            if (!open) Keyboard.dismiss();
+            toggle(!open);
+          }}
           disabled={disabled}
         />
         <Tool
@@ -240,10 +250,11 @@ const s = StyleSheet.create({
   },
   note: { color: colors.text },
   info: { flex: 1, color: colors.text },
+  wrap: { flexWrap: 'wrap' },
   emoji: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center' },
   tool: {
-    minHeight: 44,
-    minWidth: 44,
+    minHeight: 48,
+    minWidth: 48,
     justifyContent: 'center',
     alignItems: 'center',
   },

@@ -15,12 +15,15 @@ class MainApplication : Application(), ReactApplication {
       packageList =
         PackageList(this).packages.apply {
           add(InboxPackage())
+          add(HealthPackage())
         },
     )
   }
 
   override fun onCreate() {
     super.onCreate()
+    Health.install(this)
     loadReactNative(this)
+    Health.startSession()
   }
 }

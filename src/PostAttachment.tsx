@@ -1,3 +1,5 @@
+import { usePlayerViewport, useKeepRow } from './WindowRows';
+import { metric } from './diagnostics';
 import React, { useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -76,6 +78,7 @@ function Problem({ access }: { access: Access }) {
 }
 function Picture({ access }: { access: Access }) {
   const [open, setOpen] = useState(false);
+  useKeepRow(open);
   const [scale, setScale] = useState(1);
   const { width, height } = useWindowDimensions();
   function close() {
@@ -93,7 +96,10 @@ function Picture({ access }: { access: Access }) {
         >
           <Image
             source={{ uri: access.uri }}
-            onError={access.failed}
+            onError={() => {
+              metric('media');
+              access.failed();
+            }}
             style={s.image}
             resizeMode="cover"
             accessibilityLabel="Shared Thinkers photo"
@@ -128,7 +134,10 @@ function Picture({ access }: { access: Access }) {
                 >
                   <Image
                     source={{ uri: access.uri }}
-                    onError={access.failed}
+                    onError={() => {
+                      metric('media');
+                      access.failed();
+                    }}
                     accessibilityLabel="Enlarged photo"
                     resizeMode="contain"
                     style={{
@@ -180,32 +189,50 @@ function Player({ access, audio }: { access: Access; audio: boolean }) {
   const player = useRef<VideoRef>(null);
   const position = useRef(0);
   const playing = useRef(false);
+  const { holder, check, visible } = usePlayerViewport();
+  React.useLayoutEffect(() => {
+    if (!visible) playing.current = false;
+  }, [visible]);
   if (!access.uri) return <Problem access={access} />;
   return (
-    <Video
-      ref={player}
-      key={access.uri}
-      source={{ uri: access.uri }}
+    <View
+      ref={holder}
+      collapsable={false}
+      onLayout={check}
       style={audio ? s.audio : s.video}
-      accessibilityLabel={audio ? 'Audio attachment' : 'Video attachment'}
-      paused={!playing.current}
-      controls
-      resizeMode="contain"
-      onPlaybackStateChanged={event => {
-        playing.current = event.isPlaying;
-      }}
-      onProgress={event => {
-        position.current = event.currentTime;
-      }}
-      onLoad={() => {
-        if (position.current > 0) player.current?.seek(position.current);
-      }}
-      onEnd={() => {
-        position.current = 0;
-        playing.current = false;
-      }}
-      onError={access.failed}
-    />
+    >
+      {visible && (
+        <Video
+          ref={player}
+          key={access.uri}
+          source={{ uri: access.uri }}
+          style={StyleSheet.absoluteFill}
+          playInBackground={false}
+          playWhenInactive={false}
+          accessibilityLabel={audio ? 'Audio attachment' : 'Video attachment'}
+          paused={!playing.current}
+          controls
+          resizeMode="contain"
+          onPlaybackStateChanged={event => {
+            playing.current = event.isPlaying;
+          }}
+          onProgress={event => {
+            position.current = event.currentTime;
+          }}
+          onLoad={() => {
+            if (position.current > 0) player.current?.seek(position.current);
+          }}
+          onEnd={() => {
+            position.current = 0;
+            playing.current = false;
+          }}
+          onError={() => {
+            metric('media');
+            access.failed();
+          }}
+        />
+      )}
+    </View>
   );
 }
 
@@ -304,12 +331,13 @@ const s = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
-    gap: 16,
+    gap: 10,
+    flexWrap: 'wrap',
     padding: 12,
   },
   control: {
-    height: 46,
-    width: 46,
+    height: 48,
+    width: 48,
     borderRadius: 23,
     backgroundColor: '#27344A',
     alignItems: 'center',

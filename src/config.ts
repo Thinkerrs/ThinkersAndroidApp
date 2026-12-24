@@ -1,3 +1,4 @@
+import {measure} from './diagnostics';
 /**
  * Production endpoints inherited from ThinkersNewApp/.env.production.
  * Keep these values in one place so Android and iOS can share the same API contract.
@@ -41,6 +42,12 @@ export async function apiRequest<T>(
   path: string,
   options: RequestInit = {},
 ): Promise<T> {
+  const method = options.method?.toUpperCase() || 'GET';
+  return measure('network', () => sendRequest<T>(path, options),
+    method !== 'GET' && method !== 'HEAD' && !['/api/profile','/api/media/authorize'].includes(method === 'POST' ? path : ''));
+}
+
+async function sendRequest<T>(path:string, options:RequestInit): Promise<T> {
   const isMultipart =
     typeof FormData !== 'undefined' && options.body instanceof FormData;
   const controller = options.signal ? null : new AbortController();

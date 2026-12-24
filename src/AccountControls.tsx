@@ -347,7 +347,7 @@ export const s = StyleSheet.create({
   },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginBottom: 12 },
   chip: {
-    minHeight: 44,
+    minHeight: 48,
     justifyContent: 'center',
     borderWidth: 1,
     borderColor: colors.border,

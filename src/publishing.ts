@@ -1,3 +1,4 @@
+import { metric } from './diagnostics';
 import {
   pick,
   types,
@@ -311,8 +312,10 @@ function uploadForm<T extends { message?: string }>(
           if (finished) return;
           finished = true;
           signal.removeEventListener('abort', cancel);
-          if (result instanceof Error) reject(result);
-          else resolve(result);
+          if (result instanceof Error) {
+            if (!(result instanceof Cancelled)) metric('write');
+            reject(result);
+          } else resolve(result);
         };
         function cancel() {
           finish(new Cancelled('Upload cancelled.'));

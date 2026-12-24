@@ -166,7 +166,18 @@ export async function addPostComment(token: string, userId: string, postId: stri
   return authenticatedRequest<{status: string; message?: string}>('/api/post/compliment', token, {method: 'POST', body: JSON.stringify({user_id: userId, post_id: postId, reply, parent_compliment_id: parentId})});
 }
 
-export async function getUserDetail(token: string, userId: string, currentUserId = userId) {
+// Only coalesce concurrent reads of the same member for the same signed-in viewer.
+// No resolved profile, failed request or credential remains in this map.
+const pendingMembers = new Map<string,ReturnType<typeof readMember>>();
+export function getUserDetail(token: string, userId: string, currentUserId = userId) {
+  const key=JSON.stringify([token,currentUserId,userId]);
+  const pending=pendingMembers.get(key);
+  if (pending) return pending;
+  const result=readMember(token,userId,currentUserId).finally(()=>pendingMembers.delete(key));
+  pendingMembers.set(key,result);
+  return result;
+}
+function readMember(token:string,userId:string,currentUserId:string) {
   return authenticatedRequest<{status?: string; user?: RemotePost & {user_id?: string; fullName?: string; username?: string; user_role?: string; country?: string; email?: string; phone?: string; countryCode?: string}; profile?: Record<string, unknown>}>(`/api/userdetail?user_id=${encodeURIComponent(userId)}&current_user_id=${encodeURIComponent(currentUserId)}`, token);
 }
 
@@ -220,11 +231,11 @@ export function memberId(value: unknown): string {
   const id = nested._id || nested.id || nested.user_id;
   return typeof id === 'string' ? id.trim() : '';
 }
-type Person = {fullName?: string; profilePicture?: string | null; role?: string; user_role?: string};
+type Person = {profileImage?: string | null; fullName?: string; profilePicture?: string | null; role?: string; user_role?: string};
 type RelationRecord = Person & {
   _id?: string;
-  user_id?: string | {_id: string};
-  target_user_id?: string | {_id: string};
+  user_id?: string | (Person & {_id: string});
+  target_user_id?: string | (Person & {_id: string});
   user_details?: Person;
 };
 
@@ -243,8 +254,8 @@ export async function getConnections(token: string, userId: string, relation: Re
     const id = memberId(raw) || (relation === 'friends' || typeof item === 'string' ? memberId(row._id) : '');
     if (!id || seen.has(id)) return [];
     seen.add(id);
-    const person = row.user_details || row;
-    return [{id, fullName: person.fullName, role: person.user_role || person.role, profilePicture: person.profilePicture}];
+    const person = {...row, ...(typeof raw === 'object' ? raw : {}),...row.user_details};
+    return [{id, fullName: person.fullName, role: person.user_role || person.role, profilePicture: person.profilePicture || person.profileImage}];
   });
   return {rows, pagination: result.pagination};
 }

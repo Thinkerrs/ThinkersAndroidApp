@@ -2,7 +2,6 @@ import React, { useRef, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Modal,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -34,10 +33,17 @@ export function PostSheet({
     if (!busy) onClose();
   }
   return (
-    <Modal transparent visible animationType="slide" onRequestClose={close}>
+    <Modal
+      transparent
+      visible
+      statusBarTranslucent
+      navigationBarTranslucent
+      animationType="slide"
+      onRequestClose={close}
+    >
       <KeyboardAvoidingView
         style={[s.backdrop, { paddingTop: insets.top + 16 }]}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior="padding"
       >
         <View
           style={[
@@ -320,8 +326,8 @@ export const s = StyleSheet.create({
   },
   heading: { flex: 1, fontSize: 19, fontWeight: '800', color: colors.navy },
   close: {
-    width: 44,
-    height: 44,
+    width: 48,
+    height: 48,
     borderRadius: 22,
     backgroundColor: colors.background,
     alignItems: 'center',
@@ -358,7 +364,7 @@ export const s = StyleSheet.create({
     paddingVertical: 10,
     paddingHorizontal: 13,
     borderRadius: 16,
-    minHeight: 44,
+    minHeight: 48,
     justifyContent: 'center',
     borderWidth: 1,
     borderColor: colors.border,

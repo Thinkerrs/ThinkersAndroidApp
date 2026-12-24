@@ -1,3 +1,4 @@
+import { DiagnosticsPanel } from './DiagnosticsPanel';
 import { alertsEnabled, setAlerts } from './inboxAlerts';
 import { useInboxState } from './LiveInbox';
 import React, { useState } from 'react';
@@ -419,6 +420,7 @@ export function SettingsScreen({ session }: { session: Session }) {
             />
           ))}
       </View>
+      <DiagnosticsPanel />
       {panel && (
         <PostSheet
           title={

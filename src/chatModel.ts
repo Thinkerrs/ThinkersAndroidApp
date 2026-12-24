@@ -1,3 +1,4 @@
+import { metric } from './diagnostics';
 import type { Socket } from 'socket.io-client';
 import { sendMessage } from './api';
 import type { Message } from './api';
@@ -71,7 +72,10 @@ export async function deliver(
       clearTimeout(timer);
       socket!.off('newMessage', echo);
       if (row) resolve(row);
-      else reject(Error(error || 'Delivery was not confirmed.'));
+      else {
+        metric('write');
+        reject(Error(error || 'Delivery was not confirmed.'));
+      }
     }
     function matches(row?: Message) {
       return (
