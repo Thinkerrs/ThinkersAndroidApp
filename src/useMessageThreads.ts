@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { getMessageContacts, getMessages, sendMessage } from './api';
 import type { Message } from './api';
 
-import { useResource, problemFor } from './RequestState';
+import { problemFor } from './RequestState';
+import { hasNext, uniqueRows, useRoutePages } from './usePages';
+import { useRouteState } from './navigation';
 
 type Thread = {
   messages: Message[];
@@ -11,23 +13,37 @@ type Thread = {
   sendError?: string;
   historyError?: boolean;
   private?: boolean;
+  page?: number;
+  hasOlder?: boolean;
+  failedPage?: number;
   loading?: boolean;
 };
 
 const empty: Thread = { messages: [], draft: '', sending: false };
 
 export function useMessageThreads(token: string, userId: string) {
-  const contactState = useResource(
+  const contactState = useRoutePages(
     userId,
-    async () => (await getMessageContacts(token)).contacts,
+    async page => {
+      const result = await getMessageContacts(token, page);
+      return { rows: result.contacts, pagination: result.pagination };
+    },
+    contact => contact.id,
+    { keepDepthOnRefresh: true },
   );
   const contacts = contactState.data || [];
-  const [choice, setSelected] = useState<string>();
-  const selected = choice || contacts[0]?.id;
+  const [choice, setSelected] = useRouteState<string | undefined>(
+    'contact',
+    undefined,
+  );
+  const current =
+    contacts.find(contact => contact.id === choice) ||
+    (!choice ? contacts[0] : undefined);
+  const selected = current?.id;
   const [threads, setThreads] = useState<Record<string, Thread>>({});
-  const [refresh, setRefresh] = useState(0);
+  const history = useRef(0);
+  const reading = useRef(false);
   const pending = useRef(new Set<string>());
-  const current = contacts.find(contact => contact.id === selected);
   const thread = selected ? threads[selected] || empty : empty;
 
   // Resolve each update against its own thread, including sends that finish
@@ -36,35 +52,63 @@ export function useMessageThreads(token: string, userId: string) {
     setThreads(prev => ({ ...prev, [id]: change(prev[id] || empty) }));
   }
 
-  useEffect(() => {
-    if (!selected || pending.current.has(selected)) return;
-    let active = true;
-    update(selected, prev => ({ ...prev, loading: true, historyError: false }));
-    getMessages(token, userId, selected)
-      .then(response => {
-        if (!active) return;
-        update(selected, prev => ({
+  const read = useCallback(
+    async (id: string, page: number) => {
+      if (pending.current.has(id) || (page > 1 && reading.current)) return;
+      const ticket = ++history.current;
+      reading.current = true;
+      update(id, prev => ({ ...prev, loading: true, historyError: false }));
+      try {
+        const response = await getMessages(token, userId, id, page);
+        if (ticket !== history.current) return;
+        if (!Array.isArray(response.messages)) throw Error('Missing messages');
+        const hasOlder = hasNext(
+          response.pagination,
+          page,
+          response.messages.length,
+          50,
+        );
+        // The server returns each page oldest first, starting with the newest page.
+        update(id, prev => ({
           ...prev,
           loading: false,
           private: false,
-          messages: response.messages || [],
+          failedPage: undefined,
+          page,
+          hasOlder,
+          messages: uniqueRows(
+            [...response.messages, ...(page === 1 ? [] : prev.messages)],
+            message => message._id,
+          ),
         }));
-      })
-      .catch(error => {
-        const hidden = problemFor(error) === 'private';
-        if (active)
-          update(selected, prev => ({
-            ...prev,
-            loading: false,
-            historyError: !hidden,
-            private: hidden,
-            messages: hidden ? [] : prev.messages,
-          }));
-      });
-    return () => {
-      active = false;
-    };
-  }, [selected, token, userId, refresh]);
+      } catch (error) {
+        if (ticket !== history.current) return;
+        const problem = problemFor(error);
+        const hidden = problem === 'private' || problem === 'expired';
+        update(id, prev => ({
+          ...prev,
+          loading: false,
+          historyError: !hidden,
+          failedPage: page,
+          private: hidden,
+          hasOlder: false,
+          messages: hidden ? [] : prev.messages,
+        }));
+      } finally {
+        if (ticket === history.current) reading.current = false;
+      }
+    },
+    [token, userId],
+  );
+
+  const cancelHistory = useCallback(() => {
+    history.current++;
+    reading.current = false;
+  }, []);
+  useLayoutEffect(() => {
+    if (selected) read(selected, 1);
+    return cancelHistory;
+  }, [selected, read, cancelHistory]);
 
   function edit(text: string) {
     if (!selected || pending.current.has(selected)) return;
@@ -120,6 +164,15 @@ export function useMessageThreads(token: string, userId: string) {
     select: setSelected,
     edit,
     send,
-    reload: () => setRefresh(n => n + 1),
+    reload: () => {
+      if (selected) read(selected, thread.failedPage || 1);
+    },
+    older: () => {
+      if (selected && thread.hasOlder) read(selected, (thread.page || 1) + 1);
+    },
+    refresh: () => {
+      contactState.refresh();
+      if (selected) read(selected, 1);
+    },
   };
 }

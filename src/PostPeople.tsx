@@ -12,7 +12,8 @@ import {
 import type { ListAction, Member, PostTag, UserTag } from './api';
 import { useActivity, useReadTag } from './postActivity';
 import { PostSheet, Submit, useSubmission, s } from './PostForms';
-import { problemFor, Problem, RequestState, useResource } from './RequestState';
+import { usePages, More } from './usePages';
+import { RequestState, useResource } from './RequestState';
 
 type PeopleProps = {
   token: string;
@@ -59,57 +60,23 @@ const verbs = {
 };
 export function ActionUsers(props: PeopleProps & { action: ListAction }) {
   const { token, postId, action, onClose } = props;
-  const [users, setUsers] = useState<Member[]>([]);
-  const [next, setNext] = useState(1);
-  const [loading, setLoading] = useState(true);
-  const [problem, setProblem] = useState<Problem>();
-  const pending = useRef(false);
-  useEffect(() => {
-    let live = true;
-    async function read(page: number) {
-      if (pending.current || !page) return;
-      pending.current = true;
-      setLoading(true);
-      setProblem(undefined);
-      try {
-        const result = await getActionUsers(token, postId, action, page);
-        if (!live) return;
-        if (
-          !Array.isArray(result?.users) ||
-          (result.status && result.status !== 'success') ||
-          (result.pagination?.page != null && result.pagination.page !== page)
-        )
-          throw Error('Invalid people list.');
-        setUsers(prev => {
-          const byId = new Map(prev.map(person => [idOf(person), person]));
-          for (const person of result.users) {
-            const id = idOf(person);
-            if (id) byId.set(id, person);
-          }
-          return Array.from(byId.values());
-        });
-        setNext(result.pagination?.hasNextPage ? page + 1 : 0);
-      } catch (error) {
-        if (!live) return;
-        const issue = problemFor(error);
-        if (issue === 'expired' || issue === 'private') setUsers([]);
-        setProblem(issue);
-      } finally {
-        if (live) {
-          pending.current = false;
-          setLoading(false);
-        }
-      }
-    }
-    load.current = read;
-    read(1);
-    return () => {
-      live = false;
-      pending.current = false;
-    };
-  }, [token, postId, action]);
-  const load = useRef<(page: number) => void>(() => {});
-  const more = () => load.current(next);
+  const list = usePages(
+    postId + '/' + action,
+    async page => {
+      const result = await getActionUsers(token, postId, action, page);
+      if (
+        !Array.isArray(result?.users) ||
+        (result.status && result.status !== 'success')
+      )
+        throw Error('Invalid people list.');
+      return {
+        rows: result.users.filter(person => idOf(person)),
+        pagination: result.pagination,
+      };
+    },
+    person => idOf(person),
+  );
+  const users = list.data || [];
   return (
     <PostSheet
       title={'People who ' + verbs[action] + ' this post'}
@@ -119,15 +86,21 @@ export function ActionUsers(props: PeopleProps & { action: ListAction }) {
       {users.map(user => (
         <ProfileLink key={idOf(user)} person={user} context={props} />
       ))}
-      <RequestState
-        state={{ loading, problem, retry: more }}
-        subject="people"
-      />
-      {!loading && !problem && !users.length && !next && (
-        <Text style={s.note}>No people to show.</Text>
-      )}
-      {!loading && !problem && !!next && (
-        <Submit busy={false} label="Load more people" onPress={more} />
+      <RequestState state={list} subject="people" />
+      {list.data &&
+        !list.loading &&
+        !list.problem &&
+        !users.length &&
+        !list.hasMore && <Text style={s.note}>No people to show.</Text>}
+      <More list={list} label="Load more people" />
+      {list.data && !list.loading && (
+        <Pressable
+          accessibilityRole="button"
+          style={s.choice}
+          onPress={list.refresh}
+        >
+          <Text style={s.reason}>Refresh people</Text>
+        </Pressable>
       )}
     </PostSheet>
   );
@@ -230,15 +203,18 @@ export function TagPeople(props: PeopleProps & { viewerId: string }) {
   const [notice, setNotice] = useState('');
   const { busy, error, run, clear } = useSubmission();
   const term = query.trim();
-  const search = useResource(
+  const search = usePages(
     term,
-    async () => {
-      const result = await searchUsers(token, term);
+    async page => {
+      const result = await searchUsers(token, term, 'all', page);
       if (!Array.isArray(result?.users)) throw Error('Invalid search result.');
-      return result.users.filter(user => idOf(user));
+      return {
+        rows: result.users.filter(user => idOf(user)),
+        pagination: result.pagination,
+      };
     },
-    300,
-    !!term && !selected && !!rows,
+    person => idOf(person),
+    { delay: 300, enabled: !!term && !selected && !!rows },
   );
   function send() {
     const target = selected;
@@ -326,6 +302,7 @@ export function TagPeople(props: PeopleProps & { viewerId: string }) {
                       </Pressable>
                     );
                   })}
+                  <More list={search} label="Load more people" />
                 </>
               )}
             </>
@@ -341,6 +318,20 @@ export function TagPeople(props: PeopleProps & { viewerId: string }) {
             </Text>
           )}
           <Text style={s.label}>Tagged people ({rows.length})</Text>
+          {!busy && !selected && !current.loading && !current.problem && (
+            <Pressable
+              accessibilityRole="button"
+              style={s.choice}
+              onPress={() => {
+                setConfirmed(undefined);
+                setNotice('');
+                current.retry();
+                if (term) search.refresh();
+              }}
+            >
+              <Text style={s.reason}>Refresh tags</Text>
+            </Pressable>
+          )}
           {!rows.length && (
             <Text style={s.note}>Nobody has been tagged yet.</Text>
           )}

@@ -777,11 +777,11 @@ describe('Phase 1B · post management and safety', () => {
     await press('▶Thinkers Video');
     expect(contents()).toContain('No videos available');
     await press('Open menu');
-    await press('▤Blog Articles');
-    expect(contents()).toContain('No articles available');
+    await press('▤Blogs / Articles');
+    expect(contents()).toContain('No blogs available');
     await press('Open menu');
-    await press('◉Photos / Audio');
-    expect(contents()).toContain('No media available');
+    await press('◉Photos / Audios');
+    expect(contents()).toContain('No photos available');
   });
   test('deleting from a profile list also updates Home and preserves other posts', async () => {
     await start();
@@ -3698,5 +3698,684 @@ describe('Phase 3A protected attachments and links', () => {
         'picture',
       ),
     ).toBe('document');
+  });
+});
+
+describe('Phase 3B discovery', () => {
+  async function menu(label: string) {
+    await press('Open menu');
+    await press(label);
+  }
+  const mixed = [
+    {
+      _id: 'long',
+      content: 'At threshold',
+      contentType: 'video',
+      videoDuration: 117,
+    },
+    {
+      _id: 'short',
+      content: 'Short clip',
+      contentType: 'video',
+      videoDuration: 116.99,
+    },
+    {
+      _id: 'zero',
+      content: 'No duration',
+      contentType: 'video',
+      videoDuration: 0,
+    },
+    { _id: 'photo', content: 'A photograph', contentType: 'picture' },
+    { _id: 'sound', content: 'An audio file', contentType: 'audio' },
+    {
+      _id: 'blog',
+      content: 'Read this blog',
+      type: 'Blog',
+      contentType: 'text',
+    },
+    {
+      _id: 'article',
+      content: 'Hidden article',
+      type: 'Article',
+      contentType: 'text',
+    },
+  ];
+  test('only the chosen section loads, with the web video boundary and Articles disabled', async () => {
+    await start();
+    routes['GET /api/post'] = () => response({ posts: mixed });
+    const check = (value: string, query: string) => {
+      const pages = requests('GET', '/api/post?');
+      expect(pages[pages.length - 1].path).toBe(
+        '/api/post?user_id_actions=me&page=1&limit=10&' + query,
+      );
+      for (const row of mixed)
+        expect(contents().includes(row.content)).toBe(row.content === value);
+    };
+    await menu('▶Thinkers Video');
+    check('At threshold', 'contentType=video');
+    await press('Smalls');
+    check('Short clip', 'contentType=small');
+    await menu('◉Photos / Audios');
+    check('A photograph', 'contentType=picture');
+    await press('Audios');
+    check('An audio file', 'contentType=audio');
+    await menu('▤Blogs / Articles');
+    check('Read this blog', 'type=Blog');
+    expect(button('Articles').props.disabled).toBe(true);
+    expect(contents()).toContain('Coming soon');
+    await press('Articles');
+    expect(requests('GET', '/api/post?')).toHaveLength(6);
+  });
+  test('a delayed video response cannot replace the newer Smalls tab or its empty state', async () => {
+    await start();
+    const stale = delayed();
+    routes['GET /api/post'] = (_, path) =>
+      path.includes('contentType=video')
+        ? stale.promise
+        : response({ posts: [] });
+    await menu('▶Thinkers Video');
+    await press('Smalls');
+    await act(async () => {
+      stale.resolve(response({ posts: [mixed[0]] }));
+    });
+    expect(contents()).toContain('No smalls available');
+    expect(contents()).not.toContain('At threshold');
+  });
+  describe('search controls', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+      routes['GET /api/user/search'] = () => response({ users: [] });
+      routes['GET /api/post/search'] = () => response({ posts: [] });
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+    async function settle() {
+      await act(async () => {
+        jest.advanceTimersByTime(301);
+      });
+    }
+    const paths = () => requests('GET', '/api/post/search?').map(c => c.path);
+    const latest = () => paths()[paths().length - 1];
+    test('researcher search debounces, continues to person 21 and restores the second page on Back', async () => {
+      const users = Array.from({ length: 21 }, (_, i) => ({
+        user_id: 'person' + i,
+        fullName: 'Researcher #' + (i + 1) + '!',
+        user_role: 'Researcher',
+        profileImage: 'photo.jpg',
+      }));
+      routes['GET /api/user/search'] = (_, path) => {
+        const first = path.includes('page=1');
+        return response({
+          users: first ? users.slice(0, 20) : users.slice(19),
+          pagination: { hasNextPage: first },
+        });
+      };
+      await start();
+      await press('Search');
+      await typeIn('Search people...', 'Researcher');
+      await press('Researcher');
+      await settle();
+      expect(requests('GET', '/api/user/search').map(x => x.path)).toEqual([
+        '/api/user/search?queryString=Researcher&selectedRole=Researcher&page=1&limit=20',
+      ]);
+      await press('Load more people');
+      expect(contents().match(/Researcher #\d+!/g)).toHaveLength(21);
+      await press('View profile of Researcher #21!');
+      await press('Go back');
+      await settle();
+      expect(field('Researcher')).toBeDefined();
+      expect(contents()).toContain('Researcher #21!');
+      expect(contents()).not.toContain('Load more people');
+      expect(paths()).toHaveLength(0);
+    });
+    test('a post-only literal phrase, role, area and research topic reach post search with independent pages', async () => {
+      await start();
+      await press('Search');
+      await typeIn('Search people...', 'C++');
+      await press('Investor');
+      await settle();
+      expect(contents()).toContain('No people found');
+      routes['GET /api/post/search'] = (_, path) => {
+        const first = path.includes('page=1');
+        return response({
+          posts: [
+            {
+              ...mixed[1],
+              _id: first ? 'new' : 'old',
+              content: first ? 'C++ example' : 'Earlier clip',
+            },
+          ],
+          pagination: { hasNextPage: first },
+        });
+      };
+      await press('Posts & media');
+      await press('Smalls');
+      await press('Area of interest');
+      await press('Technology');
+      await press('Area of research');
+      await press('Artificial Intelligence (AI)');
+      await settle();
+      expect(contents()).toContain('C++ example');
+      expect(latest()).toContain(
+        'user_id_actions=me&selected=search&page=1&limit=10',
+      );
+      expect(latest()).toContain('queryString=C%5C%2B%5C%2B');
+      expect(latest()).toContain(
+        'selectedRole=Investor&selectedType=small&activeTab=small&selectedArea=technology&selectedResearch=ai',
+      );
+      await press('Load more posts');
+      expect(contents()).toContain('Earlier clip');
+      expect(latest()).toContain('page=2&limit=10');
+      await press('Area of interest');
+      await press('Health & Medicine');
+      await settle();
+      expect(latest()).toContain('page=1');
+      expect(latest()).toContain('selectedArea=health%26medicine');
+      expect(latest()).not.toContain('selectedResearch=');
+      expect(contents()).not.toContain('Earlier clip');
+      await press('Clear filters');
+      await settle();
+      expect(latest()).not.toMatch(/selected(Role|Area|Type|Research)=/);
+      expect(field('C++')).toBeDefined();
+      await press('People');
+      await settle();
+      expect(contents()).toContain('No people found');
+      expect(contents()).not.toContain('C++ example');
+    });
+    test.each([
+      ['Videos', 'selectedType=video&contentType=video'],
+      ['Blogs', 'selectedType=blog'],
+      ['Photos', 'selectedType=picture'],
+      ['Audios', 'selectedType=audio'],
+      ['Documents', 'selectedType=document&contentType=document'],
+    ])(
+      'post filter %s has its own empty state and ignores stale results',
+      async (label, params) => {
+        const old = delayed();
+        routes['GET /api/post/search'] = (_, path) =>
+          path.includes('selectedType=')
+            ? response({ posts: [] })
+            : old.promise;
+        await start();
+        await press('Search');
+        await press('Posts & media');
+        await settle();
+        await press(label);
+        await settle();
+        await act(async () => {
+          old.resolve(
+            response({ posts: [{ _id: 'stale', content: 'Stale match' }] }),
+          );
+        });
+        expect(latest()).toContain(params);
+        expect(contents()).toContain('No matching posts or media');
+        expect(contents()).not.toContain('Stale match');
+        expect(contents()).not.toContain('No people found');
+      },
+    );
+  });
+});
+
+describe('Phase 3B list boundaries and refresh', () => {
+  async function pull() {
+    await act(async () => {
+      tree.root.findByType(RouteScroll).props.refreshControl.props.onRefresh();
+    });
+  }
+  const messages = Array.from({ length: 51 }, (_, i) => ({
+    _id: String(i + 1),
+    sender: 'a',
+    receiver: 'me',
+    text: 'Line ' + (i + 1) + '!',
+  }));
+  const users = Array.from({ length: 21 }, (_, i) => ({
+    user_id: 'user' + i,
+    fullName: 'Person ' + (i + 1) + '!',
+    user_role: 'Socializer',
+  }));
+  const list = Array.from({ length: 11 }, (_, i) => ({
+    ...post,
+    _id: 'id' + i,
+    metadata: undefined,
+    content: 'Record ' + (i + 1) + '!',
+  }));
+  test.each([
+    ['Posts', '1', '/api/post?'],
+    ['Saved', '0', '/api/post/saved?'],
+  ])(
+    'profile %s preserves the owner and pages to 11 unique posts, then replaces refreshed rows',
+    async (label, count, url) => {
+      await start();
+      const route = 'GET ' + url.slice(0, -1);
+      routes[route] = (_, path) => {
+        const first = path.includes('page=1');
+        return response({
+          posts: first ? list.slice(0, 10) : list.slice(9),
+          pagination: { page: first ? 1 : 2, total: 11, limit: 10 },
+        });
+      };
+      await press('Profile');
+      await press('◌' + label + count);
+      await press('Load more posts');
+      expect(contents().match(/Record \d+!/g)).toHaveLength(11);
+      expect(contents()).not.toContain('Load more posts');
+      const paths = requests('GET', url)
+        .slice(-2)
+        .map(call => call.path);
+      paths.forEach((path, i) => {
+        expect(path).toContain('user_id=me');
+        expect(path).toContain('page=' + (i + 1) + '&limit=10');
+      });
+      routes[route] = () =>
+        response({ posts: [{ ...list[0], content: 'Updated row' }] });
+      await pull();
+      expect(contents()).toContain('Updated row');
+      expect(contents()).not.toContain('Record ');
+    },
+  );
+  test('friends support continuation, deduplication and privacy revocation on refresh', async () => {
+    routes['GET /api/follow/friends'] = (_, path) => {
+      const first = path.includes('page=1');
+      return response({
+        friends: first ? users.slice(0, 20) : users.slice(19),
+        pagination: { hasNextPage: first },
+      });
+    };
+    await start();
+    await press('Profile');
+    await press('◌Friends0');
+    await press('Load more people');
+    expect(contents().match(/Person \d+!/g)).toHaveLength(21);
+    expect(
+      requests('GET', '/api/follow/friends?user_id=me&page=2&limit=20'),
+    ).toHaveLength(1);
+    routes['GET /api/follow/friends'] = () =>
+      response({ profileLocked: 'Friends' });
+    await pull();
+    expect(contents()).not.toContain('Person ');
+    expect(contents()).toContain('This section is private.');
+  });
+  test('received and sent tags use separate page flags and restart on direction change', async () => {
+    routes['GET /api/post/tags/user'] = (_, path) => {
+      const first = path.includes('page=1');
+      return response({
+        received: [
+          {
+            _id: first ? 'r' : 'r2',
+            post: { content: first ? 'Latest tag' : 'Prior tag' },
+          },
+        ],
+        sent: [{ _id: 's', post: { content: 'Outgoing tag' } }],
+        pagination: {
+          received: { hasNextPage: first },
+          sent: { hasNextPage: false },
+        },
+      });
+    };
+    await start();
+    await press('Profile');
+    await press('◌Tags0');
+    await press('Load more tags');
+    expect(contents()).toContain('Prior tag');
+    await press('Sent');
+    expect(contents()).toContain('Outgoing tag');
+    expect(contents()).not.toContain('Load more tags');
+    expect(contents()).not.toContain('Prior tag');
+    expect(
+      requests('GET', '/api/post/tags/user?user_id=me&page=1&limit=20'),
+    ).toHaveLength(2);
+  });
+  test('notification 21 survives a page error and retry without double-requesting or duplicating results', async () => {
+    const data = users.map(user => ({
+      _id: user.user_id,
+      title: user.fullName,
+    }));
+    const pending = delayed();
+    routes['GET /api/notifications'] = (_, path) =>
+      path.includes('page=1')
+        ? response({
+            data: data.slice(0, 20),
+            count: 20,
+            pagination: { hasNextPage: true },
+          })
+        : pending.promise;
+    await start();
+    await press('Notifications');
+    const more = button('Load more notifications').props.onPress;
+    await act(async () => {
+      more();
+      more();
+    });
+    expect(
+      requests('GET', '/api/notifications?user_id=me&page=2&limit=20'),
+    ).toHaveLength(1);
+    await act(async () => {
+      pending.resolve(response({}, 503));
+    });
+    expect(contents()).toContain('Person 20!');
+    expect(contents()).not.toContain('caught up');
+    routes['GET /api/notifications'] = () =>
+      response({
+        data: data.slice(19),
+        count: 2,
+        pagination: { page: 2, hasNextPage: false },
+      });
+    await press('Retry notifications');
+    expect(contents().match(/Person \d+!/g)).toHaveLength(21);
+    expect(contents()).not.toContain('Load more notifications');
+    expect(
+      requests('GET', '/api/notifications?user_id=me&page=2&limit=20'),
+    ).toHaveLength(2);
+  });
+  test('a refresh during a notification append invalidates the earlier request', async () => {
+    const next = delayed();
+    routes['GET /api/notifications'] = (_, path) =>
+      path.includes('page=1')
+        ? response({
+            data: [{ _id: 'old', title: 'Old row' }],
+            pagination: { hasNextPage: true },
+          })
+        : next.promise;
+    await start();
+    await press('Notifications');
+    await press('Load more notifications');
+    routes['GET /api/notifications'] = () =>
+      response({ data: [{ _id: 'new', title: 'New row' }] });
+    await pull();
+    await act(async () => {
+      next.resolve(response({ data: [{ _id: 'stale', title: 'Stale row' }] }));
+    });
+    expect(contents()).toContain('New row');
+    expect(contents()).not.toMatch(/Old row|Stale row/);
+  });
+  test('Spread users load 21 unique people and refresh without triggering a Spread', async () => {
+    routes['GET /api/post'] = () =>
+      response({ posts: [{ ...post, numSpread: 21 }] });
+    routes['GET /api/post/action-users'] = (_, path) => {
+      const first = path.includes('page=1');
+      return response({
+        users: first ? users.slice(0, 20) : users.slice(19),
+        pagination: { hasNextPage: first },
+      });
+    };
+    await start();
+    await press('View Spreads (21)');
+    await press('Load more people');
+    expect(contents().match(/Person \d+!/g)).toHaveLength(21);
+    routes['GET /api/post/action-users'] = () => response({ users: [] });
+    await press('Refresh people');
+    expect(contents()).not.toContain('Person 21!');
+    expect(contents()).toContain('No people to show.');
+    expect(requests('POST', '/api/post/spread')).toHaveLength(0);
+  });
+  test('contact 21 is reachable and pull to refresh retains the selected recipient and draft', async () => {
+    const all = users.map(person => ({ ...person, id: person.user_id }));
+    routes['GET /api/user/message-contacts'] = (_, path) => {
+      const first = path.includes('page=1');
+      return response({
+        contacts: first ? all.slice(0, 20) : all.slice(19),
+        pagination: { hasNextPage: first },
+      });
+    };
+    await openChat();
+    await press('Load more contacts');
+    await press('Chat with Person 21!');
+    await typeIn('Write a message', 'Only for 21');
+    await pull();
+    const chatLabels = tree.root
+      .findAllByType(Pressable)
+      .map(node => node.props.accessibilityLabel)
+      .filter(label => label?.startsWith('Chat with '));
+    expect(chatLabels).toEqual(users.map(user => 'Chat with ' + user.fullName));
+    expect(draft().props.value).toBe('Only for 21');
+    await press('➤');
+    expect(sends()[0].body.receiver).toBe('user20');
+  });
+  test('message 51 is reachable in chronological order, without repeating the overlap, even after retry', async () => {
+    routes['GET /api/user/messages'] = (_, path) =>
+      path.includes('page=1')
+        ? response({
+            messages: messages.slice(1),
+            pagination: { hasNextPage: true },
+          })
+        : response({}, 503);
+    await openChat();
+    await typeIn('Write a message', 'Keep this draft');
+    await press('Load older messages');
+    expect(contents()).toContain('Line 51!');
+    expect(contents()).not.toContain('Line 1!');
+    routes['GET /api/user/messages'] = () =>
+      response({
+        messages: messages.slice(0, 2),
+        pagination: { page: 2, hasNextPage: false },
+      });
+    await press('Reload messages');
+    expect(
+      requests('GET', '/api/user/messages?user1=me&user2=a&page=2&limit=50'),
+    ).toHaveLength(2);
+    expect(contents().match(/Line \d+!/g)).toEqual(messages.map(m => m.text));
+    expect(contents()).not.toContain('Load older messages');
+    expect(draft().props.value).toBe('Keep this draft');
+  });
+  test('older history cannot appear in a different conversation after switching recipients', async () => {
+    const wait = delayed();
+    routes['GET /api/user/messages'] = (_, path) =>
+      path.includes('user2=b')
+        ? response({ messages: [{ text: 'Blair only' }] })
+        : path.includes('page=1')
+        ? response({
+            messages: messages.slice(-1),
+            pagination: { hasNextPage: true },
+          })
+        : wait.promise;
+    await openChat();
+    await press('Load older messages');
+    await press('Chat with Blair');
+    await act(async () => {
+      wait.resolve(response({ messages: messages.slice(0, 1) }));
+    });
+    expect(contents()).toContain('Blair only');
+    expect(contents()).not.toContain('Line ');
+  });
+  test('losing permission to read older messages removes previously visible history', async () => {
+    routes['GET /api/user/messages'] = (_, path) =>
+      path.includes('page=1')
+        ? response({
+            messages: messages.slice(-1),
+            pagination: { hasNextPage: true },
+          })
+        : response({}, 403);
+    await openChat();
+    await press('Load older messages');
+    expect(contents()).not.toContain('Line 51!');
+    expect(contents()).toContain('This conversation is private.');
+  });
+});
+
+describe('Phase 3B post interactions', () => {
+  test('refreshing compliments keeps the unsent draft and displays current replies', async () => {
+    routes['GET /api/post'] = () => response({ posts: [post] });
+    routes['GET /api/post/compliments'] = () => response({ compliments: [] });
+    await start();
+    await press('◌ Compliment 0');
+    await typeIn('Write a compliment...', 'My draft');
+    routes['GET /api/post/compliments'] = () =>
+      response({
+        compliments: [
+          { _id: 'c', user_id: 'writer', reply: 'A new compliment' },
+        ],
+      });
+    await press('Refresh compliments');
+    expect(contents()).toContain('A new compliment');
+    expect(field('Write a compliment...').props.value).toBe('My draft');
+    expect(requests('POST', '/api/post/compliment')).toHaveLength(0);
+  });
+  test('the tag picker can read the next page and refresh already-tagged members before confirming', async () => {
+    routes['GET /api/post'] = () => response({ posts: [post] });
+    routes['GET /api/post/tags'] = () => response({ tags: [] });
+    const user = { user_id: 'person', fullName: 'Sam' };
+    routes['GET /api/user/search'] = (_, path) => {
+      const first = path.includes('page=1');
+      return response({
+        users: first ? [{ user_id: 'samuel', fullName: 'Samuel' }] : [user],
+        pagination: { hasNextPage: first },
+      });
+    };
+    await start();
+    await press('Post options');
+    await press('Tag');
+    jest.useFakeTimers();
+    try {
+      await typeIn('Search by name', 'Sam');
+      await act(async () => {
+        jest.advanceTimersByTime(301);
+      });
+      await press('Load more people');
+      expect(button('Tag Sam').props.disabled).toBe(false);
+      routes['GET /api/post/tags'] = () =>
+        response({ tags: [{ tagged_user: user }] });
+      await press('Refresh tags');
+      await press('Load more people');
+      expect(button('Tag Sam').props.disabled).toBe(true);
+      expect(contents()).toContain('Already tagged');
+      expect(requests('POST', '/api/post/tag')).toHaveLength(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});
+
+describe('Phase 3B continuation by section', () => {
+  test.each([
+    ['▤Blogs / Articles', 'Blogs', 'type=Blog', 'text', 0],
+    ['▶Thinkers Video', 'Videos', 'contentType=video', 'video', 117],
+    ['▶Thinkers Video', 'Smalls', 'contentType=small', 'video', 15],
+    ['◉Photos / Audios', 'Photos', 'contentType=picture', 'picture', 0],
+    ['◉Photos / Audios', 'Audios', 'contentType=audio', 'audio', 0],
+  ] as const)(
+    '%s / %s keeps the filter on page two',
+    async (menu, tab, filter, contentType, videoDuration) => {
+      await start();
+      routes['GET /api/post'] = (_, path) => {
+        const first = path.includes('page=1');
+        return response({
+          posts: [
+            {
+              _id: first ? 'new' : 'older',
+              content: first ? 'Latest entry' : 'Earlier entry',
+              type: tab === 'Blogs' ? 'Blog' : 'Post',
+              contentType,
+              videoDuration,
+            },
+          ],
+          pagination: { page: first ? 1 : 2, hasNextPage: first },
+        });
+      };
+      await press('Open menu');
+      await press(menu);
+      await press(tab);
+      await press('Load more posts');
+      expect(contents()).toContain('Earlier entry');
+      expect(contents()).toContain('Latest entry');
+      expect(contents()).not.toContain('Load more posts');
+      expect(
+        requests(
+          'GET',
+          '/api/post?user_id_actions=me&page=2&limit=10&' + filter,
+        ),
+      ).toHaveLength(1);
+    },
+  );
+  test.each([
+    ['Blogs', 'profileBlogs'],
+    ['Photos', 'profilePhotos'],
+    ['Audio', 'profileAudios'],
+    ['Videos', 'profileVideos'],
+  ])(
+    'profile %s keeps its permissions scope when paging',
+    async (label, scope) => {
+      await start();
+      routes['GET /api/post'] = (_, path) => {
+        const first = path.includes('page=1');
+        return response({
+          posts: [
+            {
+              _id: first ? 'new' : 'old',
+              content: first ? 'First row' : 'Last row',
+            },
+          ],
+          pagination: { hasNextPage: first },
+        });
+      };
+      await press('Profile');
+      await press('◌' + label + '0');
+      await press('Load more posts');
+      const callsForOwner = requests(
+        'GET',
+        '/api/post?user_id_actions=me&page=2&limit=10&user_id=me',
+      );
+      expect(callsForOwner).toHaveLength(1);
+      expect(callsForOwner[0].path).toContain('fromPage=' + scope);
+      expect(contents()).toContain('Last row');
+      expect(contents()).toContain('First row');
+    },
+  );
+  test.each([
+    ['Followings', 'following', 'target_user_id'],
+    ['Followers', 'followers', 'user_id'],
+  ])(
+    '%s continue with member IDs and skip duplicate members',
+    async (label, route, key) => {
+      routes['GET /api/follow/' + route] = (_, path) => {
+        const first = path.includes('page=1');
+        const item = (name: string) => ({
+          [key]: name,
+          user_details: { fullName: name, role: 'Researcher' },
+        });
+        return response({
+          [label.toLowerCase()]: first
+            ? [item('Member one')]
+            : [item('Member one'), item('Member two')],
+          pagination: { hasNextPage: first },
+        });
+      };
+      await start();
+      await press('Profile');
+      await press('◌' + label + '0');
+      await press('Load more people');
+      expect(contents().match(/Member one/g)).toHaveLength(1);
+      expect(button('View profile of Member two')).toBeDefined();
+      expect(
+        requests('GET', '/api/follow/' + route + '?user_id=me&page=2&limit=20'),
+      ).toHaveLength(1);
+    },
+  );
+  test('sent tags can continue independently of received tags', async () => {
+    routes['GET /api/post/tags/user'] = (_, path) => {
+      const first = path.includes('page=1');
+      return response({
+        received: [],
+        sent: [
+          {
+            _id: first ? 'new' : 'old',
+            post: { content: first ? 'New sent tag' : 'Previous sent tag' },
+          },
+        ],
+        pagination: {
+          sent: { hasNextPage: first },
+          received: { hasNextPage: false },
+        },
+      });
+    };
+    await start();
+    await press('Profile');
+    await press('◌Tags0');
+    expect(contents()).not.toContain('Load more tags');
+    await press('Sent');
+    await press('Load more tags');
+    expect(contents()).toContain('New sent tag');
+    expect(contents()).toContain('Previous sent tag');
+    expect(contents()).not.toContain('Load more tags');
   });
 });

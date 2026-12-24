@@ -25,6 +25,8 @@ import { FeedTab, Screen } from './src/types';
 import { Session, login } from './src/auth';
 import {
   getPosts,
+  searchPosts,
+  PageInfo,
   getConnections,
   getUserTags,
   Member,
@@ -59,6 +61,15 @@ import {
   useVisiblePosts,
 } from './src/PostManagement';
 import { useProfileEditor } from './src/useProfileEditor';
+import { More, useRoutePages } from './src/usePages';
+import {
+  contentKey,
+  DiscoveryTabs,
+  initialFilters,
+  matchesContent,
+  PostFilters,
+  sections,
+} from './src/Discovery';
 import { useMessageThreads } from './src/useMessageThreads';
 import { readFeedPage, FeedCursor, postOwnerId } from './src/feed';
 import {
@@ -121,9 +132,9 @@ type CardPost = {
 const menuItems: Array<{ screen: Screen; label: string; icon: string }> = [
   { screen: 'home', label: 'Home', icon: '⌂' },
   { screen: 'search', label: 'Search', icon: '⌕' },
-  { screen: 'blog', label: 'Blog Articles', icon: '▤' },
-  { screen: 'video', label: 'Thinkers Video', icon: '▶' },
-  { screen: 'media', label: 'Photos / Audio', icon: '◉' },
+  { screen: 'blog', label: sections.blog.title, icon: '▤' },
+  { screen: 'video', label: sections.video.title, icon: '▶' },
+  { screen: 'media', label: sections.media.title, icon: '◉' },
   { screen: 'messages', label: 'Messages', icon: '✉' },
   { screen: 'notifications', label: 'Notifications', icon: '♧' },
   { screen: 'profile', label: 'Profile', icon: '◯' },
@@ -709,24 +720,11 @@ function MainScreen({
         />
       );
     case 'video':
-      return (
-        <LiveVideoScreen
-          onOpenProfile={onOpenProfile}
-          token={session.token}
-          userId={session.userId}
-        />
-      );
     case 'media':
-      return (
-        <LiveMediaScreen
-          onOpenProfile={onOpenProfile}
-          token={session.token}
-          userId={session.userId}
-        />
-      );
     case 'blog':
       return (
-        <LiveBlogScreen
+        <DiscoveryScreen
+          section={screen}
           onOpenProfile={onOpenProfile}
           token={session.token}
           userId={session.userId}
@@ -1660,6 +1658,15 @@ function Compliments({
       {!problem && !loading && !thread.rows.length && (
         <Text style={styles.mutedText}>Be the first to add a compliment.</Text>
       )}
+      {!loading && !sending && !problem && !parent && (
+        <Pressable
+          accessibilityRole="button"
+          style={styles.replyButton}
+          onPress={discussion.refresh}
+        >
+          <Text style={styles.linkText}>Refresh compliments</Text>
+        </Pressable>
+      )}
       {thread.more && !problem && !loading && (
         <Pressable
           accessibilityRole="button"
@@ -1714,34 +1721,24 @@ function SearchScreen({
 }) {
   const [query, setQuery] = useRouteState('query', '');
   const [selectedRole, setSelectedRole] = useRouteState('role', 'all');
-  const request = useResource(
-    JSON.stringify([query, selectedRole]),
-    async () => {
-      const response = await searchUsers(token, query, selectedRole);
-      return Promise.all(
-        response.users.map(async user => {
-          if (user.profilePicture) return user;
-          try {
-            const detail = await getUserDetail(token, user.user_id, viewerId);
-            return { ...user, profilePicture: detail.user?.profilePicture };
-          } catch {
-            return user;
-          }
-        }),
-      );
-    },
-    300,
-  );
-  const results = request.data || [];
-  return (
-    <RouteScroll contentContainerStyle={styles.screenPad}>
+
+  const [tab, setTab] = useRouteState('searchTab', 'People');
+  const [filters, setFilters] = useRouteState('postFilters', initialFilters);
+  const people = tab === 'People';
+  const active =
+    selectedRole !== 'all' ||
+    (!people && (filters.type !== 'all' || !!filters.area));
+  const header = (
+    <>
       <Text style={styles.screenHeading}>Search</Text>
-      <Text style={styles.screenSubheading}>
-        Find people, ideas, and media across Thinkers.
-      </Text>
+      <DiscoveryTabs
+        tabs={['People', 'Posts & media']}
+        value={tab}
+        select={setTab}
+      />
       <TextInput
         style={styles.searchInput}
-        placeholder="Search people..."
+        placeholder={people ? 'Search people...' : 'Search posts and media...'}
         value={query}
         onChangeText={setQuery}
       />
@@ -1750,6 +1747,10 @@ function SearchScreen({
         {['All', ...roles].map(item => (
           <Pressable
             key={item}
+            accessibilityRole="button"
+            accessibilityState={{
+              selected: selectedRole === (item === 'All' ? 'all' : item),
+            }}
             onPress={() => setSelectedRole(item === 'All' ? 'all' : item)}
           >
             <Text
@@ -1768,45 +1769,130 @@ function SearchScreen({
           </Pressable>
         ))}
       </View>
-      <Text style={styles.sectionTitle}>People</Text>
-      <RequestState state={request} subject="search results" />
+      {!people && <PostFilters filters={filters} change={setFilters} />}
+      {active && (
+        <Pressable
+          accessibilityRole="button"
+          style={styles.card}
+          onPress={() => {
+            setSelectedRole('all');
+            if (!people) setFilters(initialFilters);
+          }}
+        >
+          <Text style={styles.linkText}>Clear filters</Text>
+        </Pressable>
+      )}
+    </>
+  );
+  if (people)
+    return (
+      <PeopleSearch
+        header={header}
+        token={token}
+        userId={viewerId}
+        query={query.trim()}
+        selectedRole={selectedRole}
+        onOpenProfile={onOpenProfile}
+      />
+    );
+  const options = { ...filters, query: query.trim(), role: selectedRole };
+  return (
+    <PostListScreen
+      title="Posts and media"
+      header={header}
+      listKey={JSON.stringify(options)}
+      delay={300}
+      token={token}
+      userId={viewerId}
+      onOpenProfile={onOpenProfile}
+      kind={filters.type}
+      emptyTitle="No matching posts or media"
+      hint="Try another search or change the filters."
+      load={page => searchPosts(token, viewerId, options, page)}
+    />
+  );
+}
+
+function PeopleSearch({
+  header,
+  token,
+  userId: viewerId,
+  query,
+  selectedRole,
+  onOpenProfile,
+}: ListProps & {
+  header: React.ReactNode;
+  query: string;
+  selectedRole: string;
+}) {
+  const request = useRoutePages(
+    JSON.stringify([query, selectedRole]),
+    async page => {
+      const response = await searchUsers(token, query, selectedRole, page);
+      const rows = await Promise.all(
+        response.users.map(async user => {
+          if (user.profilePicture) return user;
+          try {
+            const detail = await getUserDetail(token, user.user_id, viewerId);
+            return { ...user, profilePicture: detail.user?.profilePicture };
+          } catch {
+            return user;
+          }
+        }),
+      );
+      return { rows, pagination: response.pagination };
+    },
+    person => person.user_id,
+    { delay: 300 },
+  );
+  const results = request.data || [];
+  return (
+    <RouteScroll
+      contentContainerStyle={styles.screenPad}
+      keyboardShouldPersistTaps="handled"
+      refreshControl={
+        <RefreshControl
+          refreshing={!!request.refreshing}
+          onRefresh={request.refresh}
+        />
+      }
+    >
+      {header}
+
       {request.data &&
-        (results.length ? (
-          results.map(item => (
-            <Pressable
-              accessibilityLabel={
-                'View profile of ' + (item.fullName || 'Thinkers member')
-              }
-              key={item.user_id}
-              style={styles.card}
-              onPress={() => onOpenProfile(item.user_id)}
-            >
-              <Avatar
-                memberId={item.user_id}
-                name={item.fullName || 'Thinkers member'}
-                role={roleOf(item.user_role || item.role)}
-                profilePicture={item.profilePicture}
-              />
-              <View style={styles.searchResultText}>
-                <Text style={styles.postName}>
-                  {item.fullName || 'Thinkers member'}
-                </Text>
-                <Text style={styles.mutedText}>
-                  <RoleText role={roleOf(item.user_role || item.role)} />
-                </Text>
+        (results.length
+          ? results.map(item => (
+              <Pressable
+                accessibilityLabel={'View profile of ' + publicName(item)}
+                key={item.user_id}
+                style={styles.card}
+                onPress={() => onOpenProfile(item.user_id)}
+              >
+                <Avatar
+                  memberId={item.user_id}
+                  name={publicName(item)}
+                  role={roleOf(item.user_role || item.role)}
+                  profilePicture={item.profilePicture}
+                />
+                <View style={styles.searchResultText}>
+                  <Text style={styles.postName}>{publicName(item)}</Text>
+                  <Text style={styles.mutedText}>
+                    <RoleText role={roleOf(item.user_role || item.role)} />
+                  </Text>
+                </View>
+              </Pressable>
+            ))
+          : !request.problem &&
+            !request.loading && (
+              <View style={styles.emptyState}>
+                <Text style={styles.emptyTitle}>No people found</Text>
+                <Text style={styles.mutedText}>Try another name or role.</Text>
               </View>
-            </Pressable>
-          ))
-        ) : (
-          <View style={styles.card}>
-            <Text style={styles.postName}>
-              {query ? 'No people found' : 'Start searching'}
-            </Text>
-            <Text style={styles.mutedText}>
-              Search results are loaded from the Thinkers API.
-            </Text>
-          </View>
-        ))}
+            ))}
+      {!request.refreshing && (
+        <RequestState state={request} subject="search results" />
+      )}
+      <More list={request} label="Load more people" />
     </RouteScroll>
   );
 }
@@ -1886,11 +1972,19 @@ function LiveMessagesScreen({
     edit,
     send,
     reload,
+    older,
+    refresh,
   } = useMessageThreads(token, userId);
   const recipient = current?.fullName || 'Thinkers member';
   return (
     <View style={styles.flex}>
       <RouteScroll
+        refreshControl={
+          <RefreshControl
+            refreshing={!!contactState.refreshing}
+            onRefresh={refresh}
+          />
+        }
         contentContainerStyle={styles.screenPad}
         keyboardShouldPersistTaps="handled"
       >
@@ -1898,7 +1992,7 @@ function LiveMessagesScreen({
         <Text style={styles.screenSubheading}>
           Conversations and online presence from Thinkers.
         </Text>
-        <RequestState state={contactState} subject="contacts" />
+
         {contactState.data &&
           (contacts.length ? (
             contacts.map(contact => {
@@ -1952,6 +2046,10 @@ function LiveMessagesScreen({
               </Text>
             </View>
           ))}
+        {!contactState.refreshing && (
+          <RequestState state={contactState} subject="contacts" />
+        )}
+        <More list={contactState} label="Load more contacts" />
         {current && (
           <View key={current.id}>
             {thread.loading && (
@@ -1976,6 +2074,15 @@ function LiveMessagesScreen({
                   <Text style={styles.linkText}>Reload messages</Text>
                 </Pressable>
               </View>
+            )}
+            {thread.hasOlder && !thread.loading && !thread.sending && (
+              <Pressable
+                style={styles.card}
+                accessibilityRole="button"
+                onPress={older}
+              >
+                <Text style={styles.linkText}>Load older messages</Text>
+              </Pressable>
             )}
             {thread.messages.map((message, index) => (
               <View key={message._id || String(index)} style={styles.card}>
@@ -2049,18 +2156,31 @@ function LiveNotificationsScreen({
   token: string;
   userId: string;
 }) {
-  const request = useResource(
+  const request = useRoutePages(
     userId,
-    async () => (await getNotifications(token, userId)).data,
+    async page => {
+      const result = await getNotifications(token, userId, page);
+      return { rows: result.data, pagination: result.pagination };
+    },
+    row => row._id,
   );
   const items = request.data || [];
   return (
-    <RouteScroll contentContainerStyle={styles.screenPad}>
+    <RouteScroll
+      contentContainerStyle={styles.screenPad}
+      keyboardShouldPersistTaps="handled"
+      refreshControl={
+        <RefreshControl
+          refreshing={!!request.refreshing}
+          onRefresh={request.refresh}
+        />
+      }
+    >
       <Text style={styles.screenHeading}>Notifications</Text>
       <Text style={styles.screenSubheading}>
         Live activity from your Thinkers account.
       </Text>
-      <RequestState state={request} subject="notifications" />
+
       {request.data &&
         (items.length ? (
           items.map((item, index) => {
@@ -2106,6 +2226,10 @@ function LiveNotificationsScreen({
             <Text style={styles.mutedText}>New activity will appear here.</Text>
           </View>
         ))}
+      {!request.refreshing && (
+        <RequestState state={request} subject="notifications" />
+      )}
+      <More list={request} label="Load more notifications" />
     </RouteScroll>
   );
 }
@@ -2634,43 +2758,83 @@ function PostListScreen({
   emptyTitle,
   hint,
   load,
+  header,
+  listKey = title,
+  delay = 0,
+  kind = 'all',
 }: ListProps & {
   title: string;
-  subtitle: string;
+  subtitle?: string;
   emptyTitle: string;
   hint: string;
-  load: () => Promise<RemotePost[]>;
+  header?: React.ReactNode;
+  listKey?: string;
+  delay?: number;
+  kind?: string;
+  load: (
+    page: number,
+  ) => Promise<{ posts: RemotePost[]; pagination?: PageInfo }>;
 }) {
   const activity = useActivity();
-  const request = useResource(title, async () => {
-    const started = activity.startRead();
-    const result = await load();
-    activity.accept(result, userId, started);
-    return result;
-  });
-  const posts = useVisiblePosts(request.data || []);
+  const request = useRoutePages(
+    listKey,
+    async page => {
+      const started = activity.startRead();
+      const result = await load(page);
+      if (!Array.isArray(result.posts)) throw Error('Missing posts.');
+      return {
+        rows: result.posts,
+        pagination: result.pagination,
+        accept: () => activity.accept(result.posts, userId, started),
+      };
+    },
+    post => post._id || post.post_id,
+    { size: 10, delay },
+  );
+  const posts = useVisiblePosts(request.data || []).filter(post =>
+    matchesContent(post, kind),
+  );
   return (
-    <RouteScroll contentContainerStyle={styles.screenPad}>
-      <Text style={styles.screenHeading}>{title}</Text>
-      <Text style={styles.screenSubheading}>{subtitle}</Text>
-      <RequestState state={request} subject={title.toLowerCase()} />
+    <RouteScroll
+      contentContainerStyle={styles.screenPad}
+      keyboardShouldPersistTaps="handled"
+      refreshControl={
+        <RefreshControl
+          refreshing={!!request.refreshing}
+          onRefresh={request.refresh}
+        />
+      }
+    >
+      {header || (
+        <>
+          <Text style={styles.screenHeading}>{title}</Text>
+          <Text style={styles.screenSubheading}>{subtitle}</Text>
+        </>
+      )}
+
+      {posts.map((post, index) => (
+        <PostCard
+          key={request.revision + '-' + (post._id || post.post_id || index)}
+          post={toPostCard(post, userId)}
+          token={token}
+          userId={userId}
+          onOpenProfile={onOpenProfile}
+        />
+      ))}
       {request.data &&
-        (posts.length ? (
-          posts.map((post, index) => (
-            <PostCard
-              key={post._id || post.post_id || index}
-              post={toPostCard(post, userId)}
-              token={token}
-              userId={userId}
-              onOpenProfile={onOpenProfile}
-            />
-          ))
-        ) : (
+        !posts.length &&
+        !request.loading &&
+        !request.problem &&
+        !request.hasMore && (
           <View style={styles.emptyState}>
             <Text style={styles.emptyTitle}>{emptyTitle}</Text>
             <Text style={styles.mutedText}>{hint}</Text>
           </View>
-        ))}
+        )}
+      {!request.refreshing && (
+        <RequestState state={request} subject={title.toLowerCase()} />
+      )}
+      <More list={request} label="Load more posts" />
     </RouteScroll>
   );
 }
@@ -2706,46 +2870,49 @@ function ProfileCollectionScreen({
       />
     );
   }
-  const load = async () => {
-    const request =
-      section === 'Saved'
-        ? getSavedPosts(token, viewerId, profileUserId)
-        : section === 'Blogs'
-        ? getPosts(token, viewerId, {
-            ownerId: profileUserId,
-            type: 'Blog',
-            fromPage: 'profileBlogs',
-          })
-        : section === 'Photos'
-        ? getPosts(token, viewerId, {
-            ownerId: profileUserId,
-            contentType: 'picture',
-            fromPage: 'profilePhotos',
-          })
-        : section === 'Audio'
-        ? getPosts(token, viewerId, {
-            ownerId: profileUserId,
-            contentType: 'audio',
-            fromPage: 'profileAudios',
-          })
-        : section === 'Videos'
-        ? getPosts(token, viewerId, {
-            ownerId: profileUserId,
-            contentType: 'video',
-            fromPage: 'profileVideos',
-          })
-        : getPosts(token, viewerId, {
-            ownerId: profileUserId,
-            fromPage: 'profilePosts',
-          });
-    return (await request).posts;
-  };
+  const load = (page: number) =>
+    section === 'Saved'
+      ? getSavedPosts(token, viewerId, profileUserId, page)
+      : section === 'Blogs'
+      ? getPosts(token, viewerId, {
+          page,
+          ownerId: profileUserId,
+          type: 'Blog',
+          fromPage: 'profileBlogs',
+        })
+      : section === 'Photos'
+      ? getPosts(token, viewerId, {
+          page,
+          ownerId: profileUserId,
+          contentType: 'picture',
+          fromPage: 'profilePhotos',
+        })
+      : section === 'Audio'
+      ? getPosts(token, viewerId, {
+          page,
+          ownerId: profileUserId,
+          contentType: 'audio',
+          fromPage: 'profileAudios',
+        })
+      : section === 'Videos'
+      ? getPosts(token, viewerId, {
+          page,
+          ownerId: profileUserId,
+          contentType: 'video',
+          fromPage: 'profileVideos',
+        })
+      : getPosts(token, viewerId, {
+          page,
+          ownerId: profileUserId,
+          fromPage: 'profilePosts',
+        });
   return (
     <PostListScreen
       token={token}
       userId={viewerId}
       onOpenProfile={onOpenProfile}
       title={section}
+      listKey={profileUserId + '/' + section}
       subtitle={
         section === 'Posts'
           ? 'Posts published by this profile.'
@@ -2765,37 +2932,56 @@ function ConnectionsScreen({
   section,
   onOpenProfile,
 }: ProfileListProps & { section: string }) {
-  const request = useResource(profileUserId + '/' + section, async () => {
-    const relation =
-      section === 'Followings'
-        ? 'following'
-        : section === 'Followers'
-        ? 'followers'
-        : 'friends';
-    const rows = await getConnections(token, profileUserId, relation);
-    return Promise.all(
-      rows.map(async row => {
-        let user;
-        if (!row.fullName || !row.role) {
-          try {
-            user = await memberDetail(token, row.id, viewerId);
-          } catch {
-            /* Retain permitted relationship fields when enrichment fails. */
+  const request = useRoutePages(
+    profileUserId + '/' + section,
+    async page => {
+      const relation =
+        section === 'Followings'
+          ? 'following'
+          : section === 'Followers'
+          ? 'followers'
+          : 'friends';
+      const { rows, pagination } = await getConnections(
+        token,
+        profileUserId,
+        relation,
+        page,
+      );
+      const people = await Promise.all(
+        rows.map(async row => {
+          let user;
+          if (!row.fullName || !row.role) {
+            try {
+              user = await memberDetail(token, row.id, viewerId);
+            } catch {
+              /* Retain permitted relationship fields when enrichment fails. */
+            }
           }
-        }
-        return {
-          id: row.id,
-          name: row.fullName || user?.fullName || 'Thinkers member',
-          role: roleOf(row.role || user?.user_role || user?.role),
-          picture: row.profilePicture || user?.profilePicture,
-        };
-      }),
-    );
-  });
+          return {
+            id: row.id,
+            name: row.fullName || user?.fullName || 'Thinkers member',
+            role: roleOf(row.role || user?.user_role || user?.role),
+            picture: row.profilePicture || user?.profilePicture,
+          };
+        }),
+      );
+      return { rows: people, pagination };
+    },
+    person => person.id,
+  );
   return (
-    <RouteScroll contentContainerStyle={styles.screenPad}>
+    <RouteScroll
+      contentContainerStyle={styles.screenPad}
+      keyboardShouldPersistTaps="handled"
+      refreshControl={
+        <RefreshControl
+          refreshing={!!request.refreshing}
+          onRefresh={request.refresh}
+        />
+      }
+    >
       <Text style={styles.screenHeading}>{section}</Text>
-      <RequestState state={request} subject={section.toLowerCase()} />
+
       {request.data?.map(person => (
         <Pressable
           key={person.id}
@@ -2820,6 +3006,10 @@ function ConnectionsScreen({
           No {section.toLowerCase()} available
         </Text>
       )}
+      {!request.refreshing && (
+        <RequestState state={request} subject={section.toLowerCase()} />
+      )}
+      <More list={request} label="Load more people" />
     </RouteScroll>
   );
 }
@@ -2834,16 +3024,32 @@ function TagsScreen({
     'direction',
     'received',
   );
-  const request = useResource(profileUserId, async () => {
-    const result = await getUserTags(token, profileUserId);
-    if (!Array.isArray(result.received) || !Array.isArray(result.sent))
-      throw new Error('Tag lists unavailable.');
-    return result;
-  });
-  const tags = request.data?.[direction];
+  const request = useRoutePages(
+    profileUserId + '/' + direction,
+    async page => {
+      const result = await getUserTags(token, profileUserId, page);
+      if (!Array.isArray(result.received) || !Array.isArray(result.sent))
+        throw new Error('Tag lists unavailable.');
+      return {
+        rows: result[direction],
+        pagination: result.pagination?.[direction],
+      };
+    },
+    tag => tag._id,
+  );
+  const tags = request.data;
   const received = direction === 'received';
   return (
-    <RouteScroll contentContainerStyle={styles.screenPad}>
+    <RouteScroll
+      contentContainerStyle={styles.screenPad}
+      keyboardShouldPersistTaps="handled"
+      refreshControl={
+        <RefreshControl
+          refreshing={!!request.refreshing}
+          onRefresh={request.refresh}
+        />
+      }
+    >
       <Text style={styles.screenHeading}>Tags</Text>
       <View style={styles.tabRow}>
         {(['received', 'sent'] as const).map(key => (
@@ -2865,7 +3071,7 @@ function TagsScreen({
           </Pressable>
         ))}
       </View>
-      <RequestState state={request} subject="tags" />
+
       {tags?.length === 0 && (
         <Text style={styles.emptyTitle}>No {direction} tags</Text>
       )}
@@ -2880,6 +3086,8 @@ function TagsScreen({
           onOpenProfile={onOpenProfile}
         />
       ))}
+      {!request.refreshing && <RequestState state={request} subject="tags" />}
+      <More list={request} label="Load more tags" />
     </RouteScroll>
   );
 }
@@ -2949,60 +3157,35 @@ function TagRow({
   );
 }
 
-function LiveVideoScreen(props: ListProps) {
+function DiscoveryScreen({
+  section,
+  ...props
+}: ListProps & { section: keyof typeof sections }) {
+  const { title, tabs } = sections[section];
+  const [tab, setTab] = useRouteState('contentTab', tabs[0]);
+  const kind = contentKey(tab);
   return (
     <PostListScreen
       {...props}
-      title="Thinkers Video"
-      subtitle="Real videos shared by the Thinkers community."
-      emptyTitle="No videos available"
-      hint="Published videos will appear here."
-      load={async () =>
-        (
-          await getPosts(props.token, props.userId, {
-            contentType: 'video',
-            fromPage: 'profileVideos',
-          })
-        ).posts
+      title={tab}
+      kind={kind}
+      header={
+        <>
+          <Text style={styles.screenHeading}>{title}</Text>
+          <DiscoveryTabs tabs={tabs} value={tab} select={setTab} />
+        </>
       }
-    />
-  );
-}
-function LiveMediaScreen(props: ListProps) {
-  return (
-    <PostListScreen
-      {...props}
-      title="Photos / Audio"
-      subtitle="Real photos and audio shared by the Thinkers community."
-      emptyTitle="No media available"
-      hint="Published photos and audio will appear here."
-      load={async () => {
-        const [photos, audio] = await Promise.all(
-          ['picture', 'audio'].map(contentType =>
-            getPosts(props.token, props.userId, { contentType }),
-          ),
-        );
-        return [...photos.posts, ...audio.posts];
-      }}
-    />
-  );
-}
-function LiveBlogScreen(props: ListProps) {
-  return (
-    <PostListScreen
-      {...props}
-      title="Blog Articles"
-      subtitle="Real long-form ideas, research, and opportunities."
-      emptyTitle="No articles available"
-      hint="Published blogs and articles will appear here."
-      load={async () => {
-        const [blogs, articles] = await Promise.all(
-          ['Blog', 'Article'].map(type =>
-            getPosts(props.token, props.userId, { type }),
-          ),
-        );
-        return [...blogs.posts, ...articles.posts];
-      }}
+      emptyTitle={'No ' + tab.toLowerCase() + ' available'}
+      hint={'Published ' + tab.toLowerCase() + ' will appear here.'}
+      load={page =>
+        getPosts(
+          props.token,
+          props.userId,
+          kind === 'blog'
+            ? { page, type: 'Blog' }
+            : { page, contentType: kind },
+        )
+      }
     />
   );
 }

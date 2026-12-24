@@ -1,5 +1,7 @@
 import {authenticatedRequest} from './config';
 
+export type PageInfo = {page?: number; limit?: number; total?: number; hasNextPage?: boolean};
+
 export type RemotePost = {
   _id?: string;
   user_id?: string;
@@ -9,6 +11,7 @@ export type RemotePost = {
   text?: string;
   type?: string;
   contentType?: string;
+  videoDuration?: number;
   fullName?: string;
   username?: string;
   role?: string;
@@ -64,10 +67,25 @@ export async function getPosts(token: string, userId: string, filters: {type?: s
   return authenticatedRequest<{status: string; posts: RemotePost[]; pagination?: {page: number; limit: number; total?: number; hasNextPage?: boolean}}>(`/api/post?${params.toString()}`, token);
 }
 
-export async function getFilteredPosts(token: string, userId: string, selected: string, activeTab?: string) {
-  const params = new URLSearchParams({user_id_actions: userId, selected, page: '1', limit: '20'});
-  if (activeTab) params.set('activeTab', activeTab);
-  return authenticatedRequest<{status: string; posts: RemotePost[]}>(`/api/post/search?${params.toString()}`, token);
+// Both search routes treat queryString as a regular expression.
+function literal(query: string) {
+  return query.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export type PostSearch = {query: string; role: string; type: string; area: string; research: string};
+
+export async function searchPosts(token: string, userId: string, filters: PostSearch, page: number) {
+  const {query, role, type, area, research} = filters;
+  const params = new URLSearchParams({user_id_actions: userId, selected: 'search', page: String(page), limit: '10'});
+  if (query.trim()) params.set('queryString', literal(query));
+  if (role !== 'all') params.set('selectedRole', role);
+  if (type !== 'all') params.set('selectedType', type);
+  // The search route only applies the duration boundary for contentType or activeTab.
+  if (type === 'video' || type === 'document') params.set('contentType', type);
+  if (type === 'small') params.set('activeTab', 'small');
+  if (area) params.set('selectedArea', area);
+  if (area && research) params.set('selectedResearch', research);
+  return authenticatedRequest<{status: string; posts: RemotePost[]; pagination?: PageInfo}>('/api/post/search?' + params.toString(), token);
 }
 
 export async function getFeed(token: string, userId: string, page = 1) {
@@ -82,15 +100,15 @@ export async function getActionUsers(token: string, postId: string, action: List
   return authenticatedRequest<{status: string; users: Member[]; pagination?: {page?: number; hasNextPage?: boolean; total?: number}}>(`/api/post/action-users?post_id=${encodeURIComponent(postId)}&action=${action}&page=${page}&limit=20`, token);
 }
 
-export async function searchUsers(token: string, query: string, role = 'all') {
-  const params = new URLSearchParams({queryString: query, selectedRole: role, page: '1', limit: '20'});
-  const result = await authenticatedRequest<{users: Array<Member & {user_id: string; profileImage?: string | null}>}>(`/api/user/search?${params.toString()}`, token);
+export async function searchUsers(token: string, query: string, role = 'all', page = 1) {
+  const params = new URLSearchParams({queryString: literal(query), selectedRole: role, page: String(page), limit: '20'});
+  const result = await authenticatedRequest<{pagination?: PageInfo; users: Array<Member & {user_id: string; profileImage?: string | null}>}>(`/api/user/search?${params.toString()}`, token);
   // The search route calls this field profileImage, unlike post and profile routes.
-  return {users: result.users.map(user => ({...user, profilePicture: user.profilePicture || user.profileImage}))};
+  return {pagination: result.pagination, users: result.users.map(user => ({...user, profilePicture: user.profilePicture || user.profileImage}))};
 }
 
-export async function getNotifications(token: string, userId: string) {
-  return authenticatedRequest<{data: Notification[]; count: number}>(`/api/notifications?user_id=${encodeURIComponent(userId)}&page=1&limit=20`, token);
+export async function getNotifications(token: string, userId: string, page = 1) {
+  return authenticatedRequest<{data: Notification[]; count: number; pagination?: PageInfo}>(`/api/notifications?user_id=${encodeURIComponent(userId)}&page=${page}&limit=20`, token);
 }
 
 export async function getProfileTab(token: string, userId: string, tab: string) {
@@ -136,8 +154,8 @@ export async function getProfilePosts(token: string, viewerId: string, ownerId: 
   return getPosts(token, viewerId, {ownerId, fromPage: type === 'Blog' ? 'profileBlogs' : contentType ? `profile${contentType}` : 'profilePosts', type, contentType});
 }
 
-export async function getSavedPosts(token: string, viewerId: string, ownerId: string) {
-  return authenticatedRequest<{status: string; posts: RemotePost[]}>(`/api/post/saved?user_id=${encodeURIComponent(ownerId)}&user_id_actions=${encodeURIComponent(viewerId)}&page=1&limit=20`, token);
+export async function getSavedPosts(token: string, viewerId: string, ownerId: string, page = 1) {
+  return authenticatedRequest<{status: string; posts: RemotePost[]; pagination?: PageInfo}>(`/api/post/saved?user_id=${encodeURIComponent(ownerId)}&user_id_actions=${encodeURIComponent(viewerId)}&page=${page}&limit=10`, token);
 }
 
 export async function addPostComment(token: string, userId: string, postId: string, reply: string, parentId?: string) {
@@ -206,14 +224,14 @@ type RelationRecord = Person & {
   user_details?: Person;
 };
 
-export async function getConnections(token: string, userId: string, relation: Relation) {
+export async function getConnections(token: string, userId: string, relation: Relation, page?: number) {
   const key = relation === 'following' ? 'followings' : relation;
-  const result = await authenticatedRequest<Record<string, (RelationRecord | string)[]>>(
-    `/api/follow/${relation}?user_id=${encodeURIComponent(userId)}`, token,
+  const result = await authenticatedRequest<Partial<Record<"followings" | "followers" | "friends", (RelationRecord | string)[]>> & {pagination?: PageInfo}>(
+    `/api/follow/${relation}?user_id=${encodeURIComponent(userId)}${page ? `&page=${page}&limit=20` : ''}`, token,
   );
   if (!Array.isArray(result[key])) throw new Error('Missing connections');
   const seen = new Set<string>();
-  return result[key].flatMap(item => {
+  const rows = result[key].flatMap(item => {
     if (!item) return [];
     const row: RelationRecord = typeof item === 'string' ? {_id: item} : item;
     // A follow record's _id identifies the relationship, not the member.
@@ -224,10 +242,11 @@ export async function getConnections(token: string, userId: string, relation: Re
     const person = row.user_details || row;
     return [{id, fullName: person.fullName, role: person.user_role || person.role, profilePicture: person.profilePicture}];
   });
+  return {rows, pagination: result.pagination};
 }
 
 export async function getRelationIds(token: string, userId: string, relation: Relation) {
-  return (await getConnections(token, userId, relation)).map(row => row.id);
+  return (await getConnections(token, userId, relation)).rows.map(row => row.id);
 }
 
 export type UserTag = {
@@ -239,9 +258,9 @@ export type UserTag = {
   isRead?: boolean;
 };
 
-export function getUserTags(token: string, userId: string) {
-  return authenticatedRequest<{received: UserTag[]; sent: UserTag[]}>(
-    `/api/post/tags/user?user_id=${encodeURIComponent(userId)}`, token,
+export function getUserTags(token: string, userId: string, page?: number) {
+  return authenticatedRequest<{received: UserTag[]; sent: UserTag[]; pagination?: {received?: PageInfo; sent?: PageInfo}}>(
+    `/api/post/tags/user?user_id=${encodeURIComponent(userId)}${page ? `&page=${page}&limit=20` : ''}`, token,
   );
 }
 
@@ -259,12 +278,12 @@ export async function getPrivacy(token: string, userId: string) {
   return authenticatedRequest<{status: string; settings?: Record<string, unknown>}>(`/api/settings/privacy/${encodeURIComponent(userId)}`, token);
 }
 
-export async function getMessages(token: string, userId: string, otherUserId: string) {
-  return authenticatedRequest<{messages: Message[]}>(`/api/user/messages?user1=${encodeURIComponent(userId)}&user2=${encodeURIComponent(otherUserId)}&page=1&limit=50`, token);
+export async function getMessages(token: string, userId: string, otherUserId: string, page = 1) {
+  return authenticatedRequest<{messages: Message[]; pagination?: PageInfo}>(`/api/user/messages?user1=${encodeURIComponent(userId)}&user2=${encodeURIComponent(otherUserId)}&page=${page}&limit=50`, token);
 }
 
-export async function getMessageContacts(token: string) {
-  return authenticatedRequest<{contacts: Array<{id: string; username: string; fullName: string; profilePicture?: string | null; role?: string; user_role?:string; isOnline: boolean; unreadCount: number}>}>('/api/user/message-contacts?page=1&limit=20', token);
+export async function getMessageContacts(token: string, page = 1) {
+  return authenticatedRequest<{pagination?: PageInfo; contacts: Array<{id: string; username: string; fullName: string; profilePicture?: string | null; role?: string; user_role?:string; isOnline: boolean; unreadCount: number}>}>(`/api/user/message-contacts?page=${page}&limit=20`, token);
 }
 
 export async function sendMessage(token: string, sender: string, receiver: string, text: string) {

@@ -158,5 +158,9 @@ export function useCompliments(
     submit,
     older,
     retry,
+    refresh: () => {
+      if (!loading && !sending && !parent)
+        load({ page: 1, depth: visiblePages.current });
+    },
   };
 }
