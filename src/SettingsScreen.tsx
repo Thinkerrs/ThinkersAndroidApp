@@ -1,3 +1,4 @@
+import { DeletionRequest } from './DeletionRequest';
 import { DiagnosticsPanel } from './DiagnosticsPanel';
 import { alertsEnabled, setAlerts } from './inboxAlerts';
 import { useInboxState } from './LiveInbox';
@@ -401,6 +402,7 @@ export function SettingsScreen({ session }: { session: Session }) {
             onPress={() => open({ change })}
           />
         ))}
+        <DeletionRequest />
       </View>
       <BackgroundAlerts userId={userId} />
       <View style={s.card}>

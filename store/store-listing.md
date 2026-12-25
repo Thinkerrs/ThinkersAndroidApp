@@ -1,28 +1,47 @@
-# ThinkerSocial Store Listing Handoff
+# ThinkerSocial
 
-## App name
+## English listing
 
-ThinkerSocial
+| Property | Value |
+| --- | --- |
+| App name | ThinkerSocial |
+| Android application ID | com.thinkersocial.mobile |
+| Version | 1.6.0 |
+| Version code | 16 |
+| Minimum Android API | 24 |
+| Target Android API | 36 |
+| Suggested category | Social |
+| Support | info@thinkersocial.com |
+| Help | https://thinkersocial.com/assets/userGuide.html |
+| Privacy policy | https://thinkersocial.com/assets/privacyPolicy.html |
+| Website | https://thinkersocial.com |
 
 ## Short description
 
-Connect, share ideas, discover communities, and build meaningful conversations.
+Meet researchers, investors and socializers who share your interests
 
 ## Full description
 
-ThinkerSocial brings Socializers, Researchers, and Investors together in one community. Discover posts and people, exchange messages, follow activity, manage your profile, and share ideas with a professional, privacy-aware experience.
+What are you working on? Share a question, write a blog or post a photo on ThinkerSocial. Choose who can see each post and save unfinished ideas as drafts.
 
-## Android release metadata
+Explore your community
 
-- Application ID: `com.thinkersmobileapp` (confirm final ownership before publication)
-- Version name: `1.0.0`
-- Version code: `2`
-- Minimum SDK: configured by the React Native Android template
-- Production API: `https://api.thinkersocial.com`
+• Follow people and catch up with friends through filtered feeds.
+• Search for members by role and explore posts, photos, audio and videos.
+• Send a Compliment, tag a member or use Spread to share a post with its original author credited.
 
-## Required before submission
+Keep a conversation going
 
-- Replace debug signing with the organization’s release keystore.
-- Publish the approved privacy policy and support URL.
-- Provide content rating, target audience, data-safety declarations, app category, screenshots, feature graphic, and store icon.
-- Complete production-device and backend acceptance testing.
+• Message a member from their profile, send a file or share a profile in a chat.
+• See unread conversations and choose whether to receive background alerts.
+
+Make your profile your own
+
+• Add a profile picture and complete the sections for your role.
+• Choose who can see your information and review account settings.
+
+An account and an internet connection are required for community features.
+
+## What's new
+
+You can now start an account deletion request from Settings. Review the email before sending it or copy the privacy team’s address into your own email service.

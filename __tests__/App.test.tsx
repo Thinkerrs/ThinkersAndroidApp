@@ -5529,3 +5529,45 @@ test('the chat composer stays available when the keyboard opens and restores nav
   expect(button('Home').props.accessibilityRole).toBe('tab');
   expect(draft().props.value).toBe('Keep this text');
 });
+
+describe('Phase 6 store and support links', () => {
+  async function openRequest() {
+    await start();
+    await press('Open menu');
+    await press('⚙Settings');
+    await press('Request account deletion');
+  }
+  test('account deletion requires the user to send an email and never adds identifiers or credentials', async () => {
+    const link = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+    await openRequest();
+    const before = calls.length;
+    expect(link).not.toHaveBeenCalled();
+    expect(contents()).toContain('privacy@thinkersocial.com');
+    await press('Open email draft');
+    const uri = decodeURIComponent(link.mock.calls[0][0]);
+    expect(uri).toContain(
+      'mailto:privacy@thinkersocial.com?subject=ThinkerSocial account and data deletion request',
+    );
+    expect(uri).not.toContain(owner.token);
+    expect(uri).not.toContain(owner.username);
+    expect(uri).not.toContain('user_id');
+    expect(calls).toHaveLength(before);
+    expect(Keychain.resetGenericPassword).not.toHaveBeenCalled();
+    await press('Close deletion request');
+    expect(contents()).toContain('Account and security');
+  });
+  test('mail handoff failure keeps a manual contact and the live policy available', async () => {
+    const link = jest
+      .spyOn(Linking, 'openURL')
+      .mockRejectedValueOnce(Error('unavailable'))
+      .mockResolvedValue(undefined);
+    await openRequest();
+    await press('Open email draft');
+    expect(contents()).toContain('No email app opened');
+    expect(contents()).toContain('privacy@thinkersocial.com');
+    await press('Read privacy policy');
+    expect(link).toHaveBeenLastCalledWith(
+      'https://thinkersocial.com/assets/privacyPolicy.html',
+    );
+  });
+});
