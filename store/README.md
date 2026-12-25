@@ -1,13 +1,13 @@
-# ThinkerSocial Android • Phase 6
+# ThinkerSocial Android • Phase 6A
 
-**Ready for phone verification. Play submission remains blocked.** Build 16 is a non-debuggable verification APK on the production backend. The signing identity is the existing local verification key. Install over the matching Phase 5 build to keep app data. Actions taken after signing in affect the live service.
+**Ready for phone verification. Play submission remains blocked.** Build 17 is a non-debuggable verification APK on the production backend. The signing identity is the existing local verification key. Install over the matching Phase 6 build to keep app data. Actions taken after signing in affect the live service.
 
 ## Find the evidence
 
 - [Build identity](verified-apk.json) records the exact APK, parent revision, package, SHA-256 and certificate.
 - [Audit matrix](phase6-audit.csv) maps all 44 original findings to named checks, dispositions and remaining steps. “Mapped tests passed” means those assertions passed with controlled inputs. It does not certify every scenario against a live account.
 - [English listing](store-listing.md) and [privacy review](privacy-policy.md) use the production package and live public links.
-- The [icon](assets/icon.png) and [feature graphic](assets/feature.png) use the original Thinkers brand artwork. The four [phone captures](assets/phone) show Home, Search, Create and Profile on an API 37 emulator. They use the app's screens with fictional names and posts supplied by an offline screenshot harness. No real account content was collected. The verification APK was built separately and checked for the absence of the harness.
+- The [icon](assets/icon.png) and [feature graphic](assets/feature.png) use the original Thinkers brand artwork. The [phone captures](assets/phone) show Home, Search and Profile from Phase 6 and the new Create screen from Phase 6A on an API 37 emulator. They use the app's screens with fictional names and posts supplied by an offline screenshot harness. No real account content was collected. The verification APK was built separately and checked for the absence of the harness.
 - [Account deletion instructions](account-deletion.html) are an unpublished proposed page. The app opens a user-reviewed draft addressed to the email in the public policy. It has no automatic deletion endpoint.
 
 ## Repeat the checks

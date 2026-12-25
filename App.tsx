@@ -10,6 +10,8 @@ import {
   Badge,
   ForegroundNotice,
 } from './src/LiveInbox';
+import { runStyle, scriptText } from './src/PostFields';
+import { postRuns } from './src/postFormatting';
 import { ChatTools, Formatted } from './src/ChatTools';
 import { sharedProfile } from './src/chatModel';
 import { ProfileActions } from './src/ProfileActions';
@@ -1136,24 +1138,34 @@ function LinkedPostText({
   title?: boolean;
 }) {
   const { go, userId } = useInboxState();
-  const plain = (value: string, key: number) =>
-    formatted ? <Formatted key={'run' + key} value={value} /> : value;
   const [expanded, setExpanded] = useState(false);
-  const collapsed = !expanded && text.length > 280;
-  const end = collapsed ? 280 : text.length;
+  const runs = React.useMemo(
+    () => postRuns(text, formatted ? 'plain' : 'post'),
+    [text, formatted],
+  );
+  const length = runs.reduce((n, run) => n + run.text.length, 0);
+  const collapsed = !expanded && length > 280;
+  let remaining = collapsed ? 280 : length;
   const pieces: React.ReactNode[] = [];
-  const pattern =
-    /(?:https?:\/\/|www\.)[^\s<>"']+|\b(?:[a-z0-9-]{1,63}\.)+[a-z]{2,24}\b(?:\/[^\s<>"']*)?/gi;
-  let from = 0;
-  let match: RegExpExecArray | null;
-  // Parse before collapsing. A partially visible URL must keep its full target.
-  while ((match = pattern.exec(text)) && match.index < end) {
-    const index = match.index;
-    if (index && /[@\w]/.test(text[index - 1])) continue;
-    let url = match[0].replace(/[.,;:!?]+$/, '');
-    if (url.endsWith(')') && !url.includes('(')) url = url.slice(0, -1);
-    if (!url) continue;
-    if (index > from) pieces.push(plain(text.slice(from, index), from));
+  for (const [index, run] of runs.entries()) {
+    if (remaining <= 0) break;
+    let visible = run.text.slice(0, remaining);
+    if (visible.length < run.text.length && /[\uD800-\uDBFF]$/.test(visible))
+      visible = visible.slice(0, -1);
+    remaining -= run.text.length;
+    if (!run.url) {
+      if (formatted) pieces.push(<Formatted key={index} value={visible} />);
+      else if (!run.marks.length) pieces.push(visible);
+      else
+        pieces.push(
+          <Text key={index} style={runStyle(run.marks)}>
+            {scriptText(visible, run.marks)}
+          </Text>,
+        );
+      continue;
+    }
+    // Keep the full URL even when only part of the label is visible.
+    const url = run.url;
     const href = /^https?:\/\//i.test(url) ? url : 'https://' + url;
     const profile = sharedProfile(href);
     pieces.push(
@@ -1161,7 +1173,7 @@ function LinkedPostText({
         key={index}
         accessibilityRole="link"
         accessibilityLabel={profile ? 'View shared profile' : url}
-        style={styles.postLink}
+        style={[styles.postLink, runStyle(run.marks)]}
         onPress={() =>
           profile
             ? go('profile', profile === userId ? undefined : profile)
@@ -1173,19 +1185,17 @@ function LinkedPostText({
               )
         }
       >
-        {profile ? 'View shared profile' : url.slice(0, end - index)}
+        {profile ? 'View shared profile' : visible}
       </Text>,
     );
-    from = index + url.length;
   }
-  if (from < end) pieces.push(plain(text.slice(from, end), from));
   return (
     <View>
       <Text style={title ? styles.postTitle : styles.postText}>
         {pieces}
         {collapsed ? '…' : ''}
       </Text>
-      {text.length > 280 && (
+      {length > 280 && (
         <Pressable
           accessibilityRole="button"
           style={styles.moreTarget}
@@ -2143,7 +2153,7 @@ function LiveMessagesScreen({
         <Text style={styles.screenSubheading}>
           {model.ready
             ? 'Connected · Select a conversation'
-            : 'Live updates paused · Pull down to refresh'}
+            : 'Reconnecting · Checking for messages automatically'}
         </Text>
 
         {target && !current && (

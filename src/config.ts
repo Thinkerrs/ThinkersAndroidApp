@@ -5,7 +5,7 @@ import {measure} from './diagnostics';
  */
 export const appConfig = {
   appName: 'ThinkerSocial',
-  webAppUrl: 'https://app.thinkersocial.com',
+  webAppUrl: 'https://thinkersocial.com',
   apiBaseUrl: 'https://api.thinkersocial.com',
   socketUrl: 'https://api.thinkersocial.com',
   mediaUrl: 'https://api.thinkersocial.com',

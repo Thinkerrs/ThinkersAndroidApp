@@ -51,16 +51,16 @@ $config = Get-Content "$root\src\config.ts" -Raw
 foreach ($key in 'apiBaseUrl','socketUrl','mediaUrl') {
     Assert-InText $config ($key + ": 'https://api.thinkersocial.com'")
 }
-Assert-InText $config "webAppUrl: 'https://app.thinkersocial.com'"
+Assert-InText $config "webAppUrl: 'https://thinkersocial.com'"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = [IO.Compression.ZipFile]::OpenRead($apkPath)
 try {
     $reader = [IO.StreamReader]::new($zip.GetEntry('assets/index.android.bundle').Open(),[Text.Encoding]::ASCII)
     try { $bundle = $reader.ReadToEnd() } finally { $reader.Dispose() }
-    foreach ($token in 'https://api.thinkersocial.com','https://app.thinkersocial.com','https://thinkersocial.com/assets/','privacy@thinkersocial.com','Request account deletion') {
+    foreach ($token in 'https://api.thinkersocial.com','https://thinkersocial.com','https://thinkersocial.com/assets/','Post preview','Superscript','Subscript','tryAllTransports','privacy@thinkersocial.com','Request account deletion') {
         Assert-InText $bundle $token
     }
-    foreach ($token in 'Phase6OfflineScreens','Phase5PrivateTest','https://dev.thinkersocial.com','http://10.0.2.2:') {
+    foreach ($token in 'PostChatScreensTest','https://app.thinkersocial.com','Phase6OfflineScreens','Phase5PrivateTest','https://dev.thinkersocial.com','http://10.0.2.2:') {
         if ($bundle.Contains($token)) { throw "Non-production marker $token" }
     }
 } finally { $zip.Dispose() }

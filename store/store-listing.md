@@ -6,8 +6,8 @@
 | --- | --- |
 | App name | ThinkerSocial |
 | Android application ID | com.thinkersocial.mobile |
-| Version | 1.6.0 |
-| Version code | 16 |
+| Version | 1.6.1 |
+| Version code | 17 |
 | Minimum Android API | 24 |
 | Target Android API | 36 |
 | Suggested category | Social |
@@ -44,4 +44,4 @@ An account and an internet connection are required for community features.
 
 ## What's new
 
-You can now start an account deletion request from Settings. Review the email before sending it or copy the privacy team’s address into your own email service.
+Format titles and text with bold, italic, underline, superscript, subscript and emoji. Preview your post before publishing. Messages now reconnect automatically and check for missed updates while the app is open.

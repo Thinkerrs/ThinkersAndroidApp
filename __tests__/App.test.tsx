@@ -5022,6 +5022,87 @@ describe('Phase 4B messaging', () => {
     routes['PATCH /api/user/messages/read'] = () =>
       response({ status: 'success' });
   });
+  test('REST-only delivery reaches an open chat while reconnecting and preserves the draft', async () => {
+    jest.useFakeTimers();
+    try {
+      const { socket, fire } = online();
+      await openChat();
+      await typeIn('Write a message', 'Not sent yet');
+      await act(async () => {
+        socket.disconnect();
+      });
+      routes['GET /api/user/messages'] = () => response({ messages: [incoming] });
+      await act(async () => {
+        jest.advanceTimersByTime(4100);
+      });
+      expect(contents()).toContain(incoming.text);
+      expect(draft().props.value).toBe('Not sent yet');
+      await act(async () => {
+        fire('newMessage', incoming);
+      });
+      expect(contents().split(incoming.text)).toHaveLength(2);
+      expect(requests('PATCH', '/api/user/messages/read')).toHaveLength(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+  test('while disconnected a newly unread chat opens from its banner without a pull gesture or background reads', async () => {
+    jest.useFakeTimers();
+    try {
+      const { socket } = online();
+      const events = jest.spyOn(AppState, 'addEventListener');
+      await start();
+      await act(async () => {
+        socket.disconnect();
+      });
+      routes['GET /api/user/messages/unread-counts'] = () =>
+        response({ status: 'success', unreadCounts: { b: 1 } });
+      await act(async () => {
+        jest.advanceTimersByTime(5100);
+      });
+      expect(contents()).toContain('New message · Open chat');
+      expect(requests('GET', '/api/user/messages?')).toHaveLength(0);
+      await press('New message · Open chat');
+      expect(contents()).toContain('To Blair');
+      await act(async () => {
+        events.mock.calls
+          .filter(([kind]) => kind === 'change')
+          .forEach(([, fn]) => (fn as (arg: string) => void)('background'));
+      });
+      const count = calls.length;
+      await act(async () => {
+        jest.advanceTimersByTime(30000);
+      });
+      expect(calls).toHaveLength(count);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+  test('socket message and later counts produce one notice without fetching other conversations', async () => {
+    jest.useFakeTimers();
+    try {
+      const { fire } = online();
+      await start();
+      await act(async () => fire('newMessage', incoming));
+      expect(contents()).toContain('New message · Open chat');
+      await press('Dismiss alert');
+      routes['GET /api/user/messages/unread-counts'] = () =>
+        response({ status: 'success', unreadCounts: { a: 1 } });
+      await act(async () => {
+        jest.advanceTimersByTime(12200);
+      });
+      expect(contents()).not.toContain('New message · Open chat');
+      expect(requests('GET', '/api/user/messages?')).toHaveLength(0);
+      routes['GET /api/user/messages/unread-counts'] = () =>
+        response({ status: 'success', unreadCounts: { a: 1, b: 1 } });
+      await act(async () => {
+        jest.advanceTimersByTime(12200);
+      });
+      expect(contents()).toContain('New message · Open chat');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
   test('typing, online and offline presence, active receipts and unread peers stay separate', async () => {
     const { fire, socket } = online();
     await openChat();
@@ -5569,5 +5650,98 @@ describe('Phase 6 store and support links', () => {
     expect(link).toHaveBeenLastCalledWith(
       'https://thinkersocial.com/assets/privacyPolicy.html',
     );
+  });
+});
+
+describe('Create and edit use web post formatting', () => {
+  async function select(placeholder: string, offset: number, end: number) {
+    await act(async () => {
+      const p = field(placeholder).props;
+      p.onFocus();
+      p.onSelectionChange({ nativeEvent: { selection: { start: offset, end } } });
+    });
+  }
+  test('formatting targets the selected field and posts a web-compatible title and body', async () => {
+    routes['POST /api/post'] = () => response({ status: 'success' });
+    await compose();
+    await typeIn(composerTitle, 'Garden');
+    await typeIn(composerBody, 'A small plot');
+    await select(composerTitle, 0, 6);
+    await press('Bold');
+    expect(field(composerTitle).props.value).toBe('**Garden**');
+    await select(composerBody, 2, 7);
+    await press('Italic');
+    await select(composerBody, 12, 14);
+    await press('Underline');
+    await press('Preview post');
+    expect(contents()).toContain('Post preview');
+    expect(contents()).toContain('A small plot');
+    await press('Publish publicly');
+    expect(requests('POST', '/api/post')[0].body).toMatchObject({
+      title: '**Garden**',
+      content: 'A *small* pl__ot__',
+    });
+  });
+  test('script formatting and emoji survive draft storage', async () => {
+    await compose();
+    await typeIn(composerBody, 'CO2 m2');
+    await select(composerBody, 5, 6);
+    await press('Superscript');
+    await select(composerBody, 2, 3);
+    await press('Subscript');
+    await select(composerBody, 10, 10);
+    await press('Insert emoji');
+    await press('Insert 😊');
+    expect(field(composerBody).props.value).toBe('CO~2~ m^2^😊');
+    await press('Preview post');
+    expect(contents()).toContain('CO₂ m²😊');
+    await press('Save draft');
+    const saved = jest
+      .mocked(AsyncStorage.setItem)
+      .mock.calls.find(([key]) => key === draftKey)!;
+    expect(JSON.parse(saved[1])[0].content).toBe('CO~2~ m^2^😊');
+  });
+  test('edit saves the formatted content only and renders the updated post', async () => {
+    routes['GET /api/post'] = () =>
+      response({
+        posts: [{ ...post, content: 'Original text', title: 'Post title' }],
+      });
+    routes['PATCH /api/post/update'] = () => response({ status: 'success' });
+    await start();
+    await press('Post options');
+    await press('Edit post');
+    await select('Post content', 0, 8);
+    await press('Bold');
+    await press('Save changes');
+    expect(requests('PATCH', '/api/post/update')[0].body).toEqual({
+      post_id: 'first',
+      content: '**Original** text',
+    });
+    expect(contents()).toContain('Original text');
+    expect(contents()).not.toContain('**Original**');
+  });
+  test('formatted links keep their complete URL across collapse and expansion', async () => {
+    const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+    const url = 'https://example.org/two_under_scores';
+    routes['GET /api/post'] = () =>
+      response({
+        posts: [
+          { ...post, content: 'a'.repeat(270) + ' **' + url + '** tail' },
+        ],
+      });
+    await start();
+    function link() {
+      return tree.root.findAll(
+        n =>
+          n.props.accessibilityRole === 'link' &&
+          n.props.accessibilityLabel === url,
+      )[0];
+    }
+    await act(async () => link().props.onPress());
+    await press('Read More');
+    expect(contents()).toContain(url + ' tail');
+    expect(contents()).not.toContain('**');
+    await act(async () => link().props.onPress());
+    expect(open.mock.calls.map(c => c[0])).toEqual([url, url]);
   });
 });

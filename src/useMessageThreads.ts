@@ -43,8 +43,16 @@ export function useMessageThreads(
   share?: string,
 ) {
   const live = useInboxState();
-  const { active, ready, socket, subscribe, livePeer, confirmMessages, sync } =
-    live;
+  const {
+    active,
+    ready,
+    socket,
+    subscribe,
+    livePeer,
+    rememberMessage,
+    confirmMessages,
+    sync,
+  } = live;
   const contactState = useRoutePages(
     userId,
     async page => {
@@ -150,6 +158,7 @@ export function useMessageThreads(
           row =>
             !row.sender || !row.receiver || participant(row, userId) === id,
         );
+        pageRows.forEach(rememberMessage);
         update(id, prev => ({
           ...prev,
           loading: false,
@@ -184,7 +193,7 @@ export function useMessageThreads(
         }
       }
     },
-    [token, userId, update],
+    [token, userId, update, rememberMessage],
   );
 
   const cancelHistory = useCallback(() => {
@@ -288,70 +297,83 @@ export function useMessageThreads(
     if (!active || !selected || thread.private) return;
     let disposed = false,
       running = false;
-    const timer = setInterval(async () => {
-      if (
-        disposed ||
-        running ||
-        reading.current ||
-        pending.current.has(selected)
-      )
-        return;
-      running = true;
-      const ticket = history.current;
-      try {
-        const page = await getMessages(token, userId, selected);
+    const timer = setInterval(
+      async () => {
         if (
           disposed ||
-          ticket !== history.current ||
-          !Array.isArray(page.messages)
+          running ||
+          reading.current ||
+          pending.current.has(selected)
         )
           return;
-        const items = page.messages.filter(
-          row => participant(row, userId) === selected,
-        );
-        update(selected, prev => {
-          // A REST send has no server id. Replace one local placeholder for each
-          // matching confirmed sender copy, even for repeated identical text.
-          const local = [...prev.messages];
-          for (const row of items) {
-            if (!row._id || local.some(m => m._id === row._id)) continue;
-            const index = local.findIndex(
-              m =>
-                !m._id &&
-                m.sender === userId &&
-                m.text === row.text &&
-                m.receiver === selected &&
-                !!m.text,
-            );
-            if (index >= 0) local[index] = row;
-          }
-          return {
-            ...prev,
-            messages: mergeMessages(local, items),
-            readVersion: (prev.readVersion || 0) + 1,
-          };
-        });
-      } catch (error) {
-        if (
-          !disposed &&
-          ticket === history.current &&
-          problemFor(error) === 'private'
-        )
-          update(selected, prev => ({
-            ...prev,
-            messages: [],
-            private: true,
-            hasOlder: false,
-          }));
-      } finally {
-        running = false;
-      }
-    }, 20000);
+        running = true;
+        const ticket = history.current;
+        try {
+          const page = await getMessages(token, userId, selected);
+          if (
+            disposed ||
+            ticket !== history.current ||
+            !Array.isArray(page.messages)
+          )
+            return;
+          const items = page.messages.filter(
+            row => participant(row, userId) === selected,
+          );
+          items.forEach(rememberMessage);
+          update(selected, prev => {
+            // A REST send has no server id. Replace one local placeholder for each
+            // matching confirmed sender copy, even for repeated identical text.
+            const local = [...prev.messages];
+            for (const row of items) {
+              if (!row._id || local.some(m => m._id === row._id)) continue;
+              const index = local.findIndex(
+                m =>
+                  !m._id &&
+                  m.sender === userId &&
+                  m.text === row.text &&
+                  m.receiver === selected &&
+                  !!m.text,
+              );
+              if (index >= 0) local[index] = row;
+            }
+            return {
+              ...prev,
+              messages: mergeMessages(local, items),
+              readVersion: (prev.readVersion || 0) + 1,
+            };
+          });
+        } catch (error) {
+          if (
+            !disposed &&
+            ticket === history.current &&
+            problemFor(error) === 'private'
+          )
+            update(selected, prev => ({
+              ...prev,
+              messages: [],
+              private: true,
+              hasOlder: false,
+            }));
+        } finally {
+          running = false;
+        }
+      },
+      ready ? 12000 : 4000,
+    );
     return () => {
       disposed = true;
       clearInterval(timer);
     };
-  }, [active, selected, token, userId, update, thread.private]);
+  }, [
+    active,
+    selected,
+    token,
+    userId,
+    update,
+    thread.private,
+    ready,
+    rememberMessage,
+  ]);
 
   const typing = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const lastSignal = useRef(0);

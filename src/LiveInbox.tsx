@@ -86,6 +86,19 @@ function useInbox({ socket, userId, token, go, screen }: Props) {
   const messageTicket = useRef(0);
   const alertTicket = useRef(0);
   const recent = useRef(new Set<string>());
+  const lastCounts = useRef<Record<string, number> | undefined>(undefined);
+  const checking = useRef(false);
+  // A delayed WebSocket echo can follow a successful REST reconciliation.
+  // Record both sources in one bounded, session-local set.
+  const rememberMessage = useCallback((row: Message) => {
+    const key = messageKey(row);
+    if (!key) return true;
+    const ids = recent.current;
+    if (ids.has(key)) return false;
+    ids.add(key);
+    if (ids.size > 1000) ids.delete(ids.values().next().value!);
+    return true;
+  }, []);
   const livePeer = useCallback((id?: string) => {
     peer.current = id;
     setTyping('');
@@ -100,18 +113,60 @@ function useInbox({ socket, userId, token, go, screen }: Props) {
   useLayoutEffect(() => {
     route.current = { go, screen };
   });
-  const refreshChats = useCallback(async () => {
-    const ticket = ++messageTicket.current;
-    try {
-      const counts = await unreadMessages(token, userId);
-      if (ticket === messageTicket.current) {
-        setUnread(counts);
-        updateAlerts(userId, total(counts), -1, '');
+  const refreshChats = useCallback(
+    async (backgroundCheck = false) => {
+      if (backgroundCheck && (checking.current || !foreground.current)) return;
+      const ticket = ++messageTicket.current;
+      checking.current = true;
+      try {
+        const counts = await unreadMessages(token, userId);
+        if (ticket === messageTicket.current && foreground.current) {
+          const previous = lastCounts.current;
+          lastCounts.current = counts;
+          // Do not replay old unread messages at sign-in. Socket events update
+          // this baseline first so a count refresh cannot announce them twice.
+          if (previous) {
+            const sender = Object.keys(counts).find(
+              id => id !== peer.current && counts[id] > (previous[id] || 0),
+            );
+            if (sender) setNotice({ kind: 'messages', sender });
+            else
+              setNotice(current =>
+                current?.sender && !counts[current.sender]
+                  ? undefined
+                  : current,
+              );
+            if (
+              backgroundCheck &&
+              Object.keys(previous).length === Object.keys(counts).length &&
+              Object.keys(counts).every(id => previous[id] === counts[id])
+            )
+              return;
+          }
+          setUnread(counts);
+          updateAlerts(userId, total(counts), -1, '');
+        }
+      } catch {
+        /* Use the last acknowledged counts until the next sync. */
+      } finally {
+        if (ticket === messageTicket.current) checking.current = false;
       }
-    } catch {
-      /* Use the last acknowledged counts until the next sync. */
-    }
-  }, [userId, token]);
+    },
+    [userId, token],
+  );
+
+  // Some sends are saved over REST and have no socket broadcast. Only
+  // reconcile counts while foregrounded. Never fetch another chat's text.
+  useEffect(() => {
+    if (!active) return;
+    const timer = setInterval(
+      () => {
+        refreshChats(true);
+      },
+      ready ? 12000 : 5000,
+    );
+    return () => clearInterval(timer);
+  }, [active, ready, refreshChats]);
   const refreshAlerts = useCallback(async () => {
     const ticket = ++alertTicket.current;
     try {
@@ -134,6 +189,8 @@ function useInbox({ socket, userId, token, go, screen }: Props) {
         return;
       }
       messageTicket.current++;
+      checking.current = false;
+      lastCounts.current = { ...lastCounts.current, [sender]: 0 };
       setUnread(old => ({ ...old, [sender]: 0 }));
       setNotice(old => (old?.sender === sender ? undefined : old));
       refreshChats();
@@ -226,21 +283,20 @@ function useInbox({ socket, userId, token, go, screen }: Props) {
     const message = (row: Message) => {
       const sender = participant(row, userId);
       if (!foreground.current || !sender || (!row.text && !row.fileUrl)) return;
-      const key = messageKey(row);
-      if (key) {
-        const ids = recent.current;
-        if (ids.has(key)) return;
-        ids.add(key);
-        if (ids.size > 1000) ids.delete(ids.values().next().value!);
-      }
+      if (!rememberMessage(row)) return;
       if (row.receiver === userId) {
-        messageTicket.current++;
         if (!row.isRead) {
-          setUnread(old => ({ ...old, [sender]: (old?.[sender] || 0) + 1 }));
-          if (peer.current !== sender) refreshChats();
+          messageTicket.current++;
+          checking.current = false;
+          const previous = lastCounts.current;
+          const next = { ...previous, [sender]: (previous?.[sender] || 0) + 1 };
+          lastCounts.current = next;
+          setUnread(next);
+          if (peer.current !== sender) {
+            setNotice({ kind: 'messages', sender });
+            if (!previous) refreshChats();
+          } else setTyping('');
         }
-        if (peer.current !== sender) setNotice({ kind: 'messages', sender });
-        else setTyping('');
       }
       for (const receive of listeners.current) receive(row, sender);
     };
@@ -253,6 +309,7 @@ function useInbox({ socket, userId, token, go, screen }: Props) {
     };
     socket.on('connect', connected);
     socket.on('disconnect', disconnected);
+    socket.on('connect_error', disconnected);
     socket.on('onlineUsers', all);
     socket.on('presenceChanged', presence);
     socket.on('userTyping', typingEvent);
@@ -286,6 +343,7 @@ function useInbox({ socket, userId, token, go, screen }: Props) {
       if (timer) clearTimeout(timer);
       socket.off?.('connect', connected);
       socket.off?.('disconnect', disconnected);
+      socket.off?.('connect_error', disconnected);
       socket.off?.('onlineUsers', all);
       socket.off?.('presenceChanged', presence);
       socket.off?.('userTyping', typingEvent);
@@ -293,7 +351,7 @@ function useInbox({ socket, userId, token, go, screen }: Props) {
       socket.off?.('newFile', message);
       socket.off?.('newNotification', notification);
     };
-  }, [socket, refreshAlerts, refreshChats, userId]);
+  }, [socket, refreshAlerts, refreshChats, userId, rememberMessage]);
   useEffect(() => {
     if (!notice) return;
     const timeout = setTimeout(() => setNotice(undefined), 6500);
@@ -315,6 +373,7 @@ function useInbox({ socket, userId, token, go, screen }: Props) {
     go,
     subscribe,
     livePeer,
+    rememberMessage,
     sync,
     alertsVersion,
     confirmMessages,

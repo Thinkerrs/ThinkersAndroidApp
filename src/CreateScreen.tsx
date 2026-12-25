@@ -5,9 +5,9 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
+import { PostFields } from './PostFields';
 import { createPost } from './api';
 import { useExitGuard } from './navigation';
 import { PostSheet, Submit } from './PostForms';
@@ -330,25 +330,13 @@ export function CreateScreen({ token, userId, onPublish }: Props) {
             />
           ))}
         </View>
-        <Text style={c.label}>Title</Text>
-        <TextInput
-          accessibilityLabel="Title"
-          style={c.input}
-          placeholder="Give your content a clear title"
-          value={item.title}
-          editable={!busy}
-          onChangeText={title => update({ ...item, title })}
-        />
-        <Text style={c.label}>Content</Text>
-        <TextInput
-          accessibilityLabel="Content"
-          style={[c.input, c.content]}
-          placeholder="Spread your ideas with the Thinkers community"
-          value={item.content}
-          multiline
-          textAlignVertical="top"
-          editable={!busy}
-          onChangeText={content => update({ ...item, content })}
+        <PostFields
+          key={draftId || 'new'}
+          title={item.title}
+          content={item.content}
+          busy={!!busy}
+          onTitle={title => update({ ...item, title })}
+          onContent={content => update({ ...item, content })}
         />
         {item.type === 'Blog' && (
           <Text style={c.help}>
@@ -585,17 +573,6 @@ const c = StyleSheet.create({
     gap: 10,
   },
   label: { color: colors.navy, fontSize: 15, fontWeight: '700' },
-  input: {
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: 10,
-    minHeight: 48,
-    padding: 12,
-    fontSize: 16,
-    backgroundColor: colors.background,
-    color: colors.text,
-  },
-  content: { minHeight: 124, maxHeight: 300 },
   choices: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   chip: {
     borderRadius: 14,

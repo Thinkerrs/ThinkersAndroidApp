@@ -9,6 +9,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { PostFields } from './PostFields';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { editPost, reportPost, reportReasons } from './api';
 import type { PostEdit, ReportReason } from './api';
@@ -167,30 +168,19 @@ export function Editor({
       busy={busy}
       onClose={onClose}
     >
-      <Text style={s.label}>Title</Text>
-      <TextInput
-        accessibilityLabel="Post title"
-        placeholder="Post title"
-        value={title}
-        editable={!busy}
-        onChangeText={value => {
+      <PostFields
+        editing
+        title={title}
+        content={content}
+        busy={busy}
+        onTitle={value => {
           clear();
           setTitle(value);
         }}
-        style={s.input}
-      />
-      <Text style={s.label}>Content</Text>
-      <TextInput
-        accessibilityLabel="Post content"
-        placeholder="Post content"
-        value={content}
-        editable={!busy}
-        multiline
-        onChangeText={value => {
+        onContent={value => {
           clear();
           setContent(value);
         }}
-        style={[s.input, s.bodyInput]}
       />
       {hasMedia && (
         <Text style={s.note}>Your attached media will stay on this post.</Text>
