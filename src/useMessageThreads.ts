@@ -14,6 +14,7 @@ import { problemFor, useResource } from './RequestState';
 import { messageTime, orderConversations } from './conversationOrder';
 import type { InboxFilter } from './conversationOrder';
 import { hasNext, useRoutePages, uniqueRows } from './usePages';
+import { useChatScroll } from './useChatScroll';
 import { useRouteState } from './navigation';
 import { useInboxState, participant } from './LiveInbox';
 import {
@@ -191,6 +192,7 @@ export function useMessageThreads(
     [threads],
   );
   const thread = selected ? threads[selected] || empty : empty;
+  const timeline = useChatScroll(selected, thread.messages, thread.loading);
   const history = useRef(0);
   const reading = useRef(false);
   const arrivals = useRef<Message[]>([]);
@@ -340,6 +342,7 @@ export function useMessageThreads(
     if (
       selected &&
       active &&
+      !timeline.away &&
       !thread.loading &&
       !thread.historyError &&
       !thread.private &&
@@ -352,6 +355,7 @@ export function useMessageThreads(
   }, [
     selected,
     active,
+    timeline.away,
     thread.loading,
     thread.historyError,
     thread.private,
@@ -598,6 +602,7 @@ export function useMessageThreads(
     previews: cache,
     loadPreview,
     privatePeers,
+    timeline,
     query,
     setQuery,
     filter,
@@ -630,7 +635,12 @@ export function useMessageThreads(
     picking,
     attach,
     ready,
-    typing: !!selected && live.typing === selected,
+    typing:
+      active &&
+      ready &&
+      !!selected &&
+      !thread.private &&
+      live.typing === selected,
     requested,
     cancel: () => {
       if (selected) uploads.current.get(selected)?.abort();

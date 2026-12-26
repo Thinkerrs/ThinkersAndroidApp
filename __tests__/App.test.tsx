@@ -31,6 +31,8 @@ import {
 import { authorizeMedia, expiresAt } from '../src/mediaAccess';
 import { fileKind } from '../src/PostAttachment';
 import { readDrafts } from '../src/drafts';
+import { conversationTimes, MessageBubble } from '../src/ChatTimeline';
+import { chronological } from '../src/useChatScroll';
 import { WindowRows } from '../src/WindowRows';
 import { previewText } from '../src/inboxPreviews';
 import { RouteScroll } from '../src/navigation';
@@ -5608,6 +5610,225 @@ describe('Phase 6C vertical inbox', () => {
   });
 });
 
+describe('Phase 6E conversation view', () => {
+  const incoming = {
+    sender: 'a',
+    receiver: 'me',
+    text: 'Morning walk',
+    _id: 'first',
+    isRead: true,
+  };
+  const outgoing = {
+    sender: 'me',
+    receiver: 'a',
+    text: 'Meet you there',
+    _id: 'second',
+    isRead: false,
+  };
+  const list = () => tree.root.findByType(RouteScroll).props;
+  const scroll = (y: number) => ({
+    nativeEvent: {
+      contentOffset: { y },
+      contentSize: { height: 1500 },
+      layoutMeasurement: { height: 500 },
+    },
+  });
+  const readCalls = () => requests('PATCH', '/api/user/messages/read');
+  async function away() {
+    await act(async () => {
+      list().onScrollBeginDrag(scroll(1000));
+      list().onScroll(scroll(100));
+      list().onScrollEndDrag(scroll(100));
+    });
+  }
+  beforeEach(() => {
+    routes['GET /api/user/messages/unread-counts'] = () =>
+      response({ status: 'success', unreadCounts: {} });
+    routes['PATCH /api/user/messages/read'] = () =>
+      response({ status: 'success' });
+  });
+  test('chat list and composer have distinct identities while switching peers', async () => {
+    const errors = jest.spyOn(console, 'error');
+    try {
+      await openChat();
+      await typeIn('Write a message', 'Alex draft');
+      await switchChat('Blair');
+      expect(draft().props.value).toBe('');
+      await switchChat('Alex');
+      expect(draft().props.value).toBe('Alex draft');
+      expect(
+        errors.mock.calls.some(([message]) =>
+          String(message).includes('same key'),
+        ),
+      ).toBe(false);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+  test('calendar boundaries use the local day, including yesterday across a new year', () => {
+    const now = new Date(2026, 0, 1, 0, 1),
+      late = new Date(2025, 11, 31, 23, 59).toISOString(),
+      early = now.toISOString();
+    expect(conversationTimes(late, undefined, now).day).toBe('Yesterday');
+    expect(conversationTimes(early, late, now).day).toBe('Today');
+    expect(conversationTimes(early, early, now).day).toBeUndefined();
+    expect(conversationTimes(early, early, now).time).toEqual(
+      now.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }),
+    );
+    expect(
+      conversationTimes('2024-03-01T18:00Z', undefined, now).day,
+    ).toContain('2024');
+    expect(conversationTimes('bad time', undefined, now)).toEqual({});
+    expect(conversationTimes()).toEqual({});
+  });
+  test('the newest confirmed message follows late messages and missing dates preserve server order', () => {
+    const recent = { ...outgoing, timestamp: '2026-06-01T03:00Z' };
+    const old = { ...incoming, timestamp: '2026-06-01T02:30Z' };
+    expect(chronological([recent, old])).toEqual([old, recent]);
+    expect(chronological([recent, incoming, old])).toEqual([
+      recent,
+      incoming,
+      old,
+    ]);
+  });
+  test('one divider per day with separate incoming, read and sent bubbles', async () => {
+    const now = new Date();
+    now.setHours(12, 0, 0, 0);
+    const today = now.toISOString();
+    now.setDate(now.getDate() - 1);
+    routes['GET /api/user/messages'] = () =>
+      response({
+        messages: [
+          { ...incoming, timestamp: now.toISOString() },
+          { ...outgoing, timestamp: today, isRead: true },
+          {
+            ...outgoing,
+            _id: 'third',
+            timestamp: today,
+            text: 'Bring **water**',
+          },
+        ],
+      });
+    await openChat();
+    const bubbles = tree.root.findAllByType(MessageBubble);
+    expect(bubbles.map(n => n.props.mine)).toEqual([false, true, true]);
+    expect(contents().split('Today')).toHaveLength(2);
+    expect(contents().split('Yesterday')).toHaveLength(2);
+    expect(contents(bubbles[0])).not.toMatch(/Sent|Read|✓/);
+    expect(contents(bubbles[1])).toContain('Read✓✓');
+    expect(contents(bubbles[2])).toContain('Sent✓');
+    expect(contents(bubbles[2])).toContain('Bring water');
+  });
+  test('a refreshed read receipt changes only the matching bubble and retains the draft', async () => {
+    jest.useFakeTimers();
+    try {
+      online();
+      let seen = false;
+      routes['GET /api/user/messages'] = () =>
+        response({ messages: [{ ...outgoing, isRead: seen }] });
+      await openChat();
+      await typeIn('Write a message', 'Saved text');
+      expect(contents()).toContain('Sent✓');
+      seen = true;
+      await act(async () => {
+        jest.advanceTimersByTime(12100);
+      });
+      expect(contents()).toContain('Read✓✓');
+      expect(tree.root.findAllByType(MessageBubble)).toHaveLength(1);
+      expect(draft().props.value).toBe('Saved text');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+  test('typing clears on arrival, timeout, conversation change and disconnect', async () => {
+    jest.useFakeTimers();
+    try {
+      const { fire, socket } = online();
+      const typing = (userId = 'a') =>
+        act(async () =>
+          fire('userTyping', { userId, receiverId: 'me', isTyping: true }),
+        );
+      await openChat();
+      await typing();
+      expect(contents()).toContain('Alex is typing…');
+      await act(async () => fire('newMessage', { ...incoming, isRead: false }));
+      expect(contents()).not.toContain('typing…');
+      await typing();
+      await act(async () => {
+        jest.advanceTimersByTime(5100);
+      });
+      expect(contents()).not.toContain('typing…');
+      await typing();
+      await switchChat('Blair');
+      expect(contents()).not.toContain('typing…');
+      await typing('b');
+      expect(contents()).toContain('Blair is typing…');
+      await act(async () => {
+        socket.disconnect();
+      });
+      expect(contents()).not.toContain('typing…');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+  test('reading history defers new receipts until jumping back to the latest message', async () => {
+    const { fire } = online();
+    routes['GET /api/user/messages'] = () => response({ messages: [outgoing] });
+    await openChat();
+    await away();
+    expect(contents()).toContain('Jump to latest');
+    await act(async () => fire('newMessage', { ...incoming, isRead: false }));
+    expect(contents()).toContain('New messages');
+    expect(readCalls()).toHaveLength(0);
+    await press('Jump to latest');
+    expect(contents()).not.toContain('Jump to latest');
+    expect(readCalls()).toHaveLength(1);
+  });
+  test('scrolling back to the end or changing contacts clears jump controls', async () => {
+    await openChat();
+    await away();
+    await act(async () => {
+      list().onMomentumScrollBegin();
+      list().onMomentumScrollEnd(scroll(1000));
+    });
+    expect(contents()).not.toContain('Jump to latest');
+    await away();
+    await switchChat('Blair');
+    expect(contents()).toContain('Start a conversation with Blair');
+    expect(contents()).not.toContain('Jump to latest');
+  });
+  test('older page insertion keeps the visible message at its existing offset', async () => {
+    routes['GET /api/user/messages'] = (_, path) =>
+      response(
+        path.includes('page=2')
+          ? { messages: [incoming] }
+          : { messages: [outgoing], pagination: { hasNextPage: true } },
+      );
+    await openChat();
+    const scrollTo = jest.fn(),
+      scrollToEnd = jest.fn();
+    const ref = list().scrollRef;
+    ref.current = { scrollTo, scrollToEnd };
+    await act(async () => {
+      list().onContentSizeChange(400, 1500);
+    });
+    await away();
+    await press('Load older messages');
+    await act(async () => {
+      list().onContentSizeChange(400, 1900);
+    });
+    expect(scrollTo).toHaveBeenCalledWith({ y: 500, animated: false });
+    await act(async () => {
+      list().onContentSizeChange(400, 1860);
+    });
+    expect(scrollTo).toHaveBeenLastCalledWith({ y: 460, animated: false });
+    expect(contents()).not.toContain('New messages');
+    await press('Jump to latest');
+    expect(scrollToEnd).toHaveBeenCalledTimes(2);
+    ref.current = null;
+  });
+});
+
 describe('Phase 4B messaging', () => {
   const incoming = {
     _id: 'm1',
@@ -5710,7 +5931,8 @@ describe('Phase 4B messaging', () => {
     await act(async () => {
       fire('onlineUsers', [{ id: 'a' }]);
     });
-    expect(contents()).toContain('To Alex · Online');
+    expect(contents(button('View profile of Alex'))).toContain('To Alex');
+    expect(contents(button('View profile of Alex'))).toContain(' · Online');
     await act(async () => {
       fire('presenceChanged', { userId: 'a', isOnline: false });
       fire('userTyping', { userId: 'b', receiverId: 'me', isTyping: true });
