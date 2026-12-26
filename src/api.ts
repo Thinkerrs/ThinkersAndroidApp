@@ -299,8 +299,8 @@ export async function getPrivacy(token: string, userId: string) {
   return result.data;
 }
 
-export async function getMessages(token: string, userId: string, otherUserId: string, page = 1) {
-  return authenticatedRequest<{messages: Message[]; pagination?: PageInfo}>(`/api/user/messages?user1=${encodeURIComponent(userId)}&user2=${encodeURIComponent(otherUserId)}&page=${page}&limit=50`, token);
+export async function getMessages(token: string, userId: string, otherUserId: string, page = 1, limit: 1 | 50 = 50, signal?: AbortSignal) {
+  return authenticatedRequest<{messages: Message[]; pagination?: PageInfo}>(`/api/user/messages?user1=${encodeURIComponent(userId)}&user2=${encodeURIComponent(otherUserId)}&page=${page}&limit=${limit}`, token, {signal});
 }
 
 export type Contact = {id: string; lastMessageAt?: string | null; hasHistory?: boolean; isFollower?: boolean; isFollowing?: boolean; username?: string; fullName?: string; profilePicture?: string | null; role?: string; user_role?:string; isOnline?: boolean; unreadCount?: number};

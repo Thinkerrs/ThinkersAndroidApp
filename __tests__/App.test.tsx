@@ -14,6 +14,7 @@ import {
   Pressable,
   TextInput,
   ScrollView,
+  View,
 } from 'react-native';
 import { act, create } from 'react-test-renderer';
 import type { ReactTestInstance, ReactTestRenderer } from 'react-test-renderer';
@@ -30,6 +31,8 @@ import {
 import { authorizeMedia, expiresAt } from '../src/mediaAccess';
 import { fileKind } from '../src/PostAttachment';
 import { readDrafts } from '../src/drafts';
+import { WindowRows } from '../src/WindowRows';
+import { previewText } from '../src/inboxPreviews';
 import { RouteScroll } from '../src/navigation';
 import { authenticatedRequest, onSessionExpired } from '../src/config';
 import { restoreSession, login } from '../src/auth';
@@ -5020,6 +5023,292 @@ function online() {
     );
   return { socket, fire };
 }
+
+describe('Phase 6D inbox previews and paging', () => {
+  test('history order and loading earlier pages cannot replace the newest preview', async () => {
+    routes['GET /api/user/messages'] = (_, path) =>
+      path.includes('page=2')
+        ? response({
+            messages: [incoming('Page two', 'person0', '2025-12-11T08:00:00Z')],
+          })
+        : response({
+            messages: [
+              incoming('Latest confirmed'),
+              incoming('Earlier text', 'person0', '2025-12-12T09:50:00Z'),
+            ],
+            pagination: { hasNextPage: true },
+          });
+    await openInbox();
+    await press('Chat with Member 00');
+    await press('Load older messages');
+    await press('All chats');
+    await visible('person0');
+    await settle();
+    expect(contents()).toContain('Latest confirmed');
+    expect(contents()).not.toContain('Page two');
+    expect(summaryRequests()).toHaveLength(0);
+  });
+  const t = '2025-12-12T10:00:00Z';
+  const people = Array.from({ length: 25 }, (_, i) => ({
+    id: 'person' + i,
+    fullName: 'Member ' + String(i).padStart(2, '0'),
+    role: 'Researcher',
+    hasHistory: true,
+    lastMessageAt: new Date(Date.parse(t) - i * 60000).toISOString(),
+  }));
+  const summaryRequests = () =>
+    requests('GET', '/api/user/messages?').filter(c =>
+      c.path.endsWith('limit=1'),
+    );
+  const pages = () => requests('GET', '/api/user/message-contacts');
+  const rows = () => tree.root.findByType(WindowRows);
+  const visible = async (...ids: string[]) => {
+    await act(async () => rows().props.onVisibleKeys(ids));
+  };
+  const settle = async () => {
+    await act(async () => {
+      jest.advanceTimersByTime(210);
+    });
+  };
+  const incoming = (text: string, sender = 'person0', timestamp = t) => ({
+    sender,
+    receiver: 'me',
+    timestamp,
+    text,
+    isRead: false,
+  });
+  beforeEach(() => {
+    jest.useFakeTimers();
+    routes['GET /api/user/message-contacts'] = () =>
+      response({
+        contacts: people.slice(0, 6),
+        pagination: { hasNextPage: false },
+      });
+    routes['GET /api/user/messages/unread-counts'] = () =>
+      response({ status: 'success', unreadCounts: { person0: 2 } });
+    routes['GET /api/user/messages'] = (_, path) => {
+      const peer = new URL('https://local' + path).searchParams.get('user2')!;
+      return response({ messages: [incoming('From ' + peer, peer)] });
+    };
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+  test('preview a single latest message per visible peer without receipts or requests for offscreen rows', async () => {
+    await openInbox();
+    await visible('person0', 'person1');
+    expect(summaryRequests()).toHaveLength(0);
+    await settle();
+    expect(summaryRequests().map(call => call.path)).toEqual([
+      '/api/user/messages?user1=me&user2=person0&page=1&limit=1',
+      '/api/user/messages?user1=me&user2=person1&page=1&limit=1',
+    ]);
+    expect(contents()).toContain('From person0');
+    expect(contents()).toContain('From person1');
+    expect(contents()).not.toContain('From person2');
+    expect(requests('PATCH', '/api/user/messages/read')).toHaveLength(0);
+    await visible('person1', 'person2');
+    await settle();
+    expect(summaryRequests()).toHaveLength(3);
+    expect(contents()).not.toContain('From person0');
+    expect(contents()).toContain('From person2');
+  });
+  test('scroll position, not the mounted buffer, selects rows for previews and paging', async () => {
+    routes['GET /api/user/message-contacts'] = (_, path) =>
+      response({
+        contacts: path.includes('page=1')
+          ? people.slice(0, 20)
+          : people.slice(19),
+        pagination: { hasNextPage: path.includes('page=1') },
+      });
+    await openInbox();
+    const scroll = () => tree.root.findByType(ScrollView);
+    await act(async () => {
+      scroll().props.onLayout({ nativeEvent: { layout: { height: 190 } } });
+      rows()
+        .findAllByType(View)[0]
+        .props.onLayout({ nativeEvent: { layout: { y: 0 } } });
+    });
+    await settle();
+    expect(summaryRequests()).toHaveLength(2);
+    expect(pages()).toHaveLength(1);
+    await act(async () =>
+      scroll().props.onScroll({ nativeEvent: { contentOffset: { y: 1770 } } }),
+    );
+    await settle();
+    expect(pages().map(c => c.path)).toEqual([
+      '/api/user/message-contacts?page=1&limit=20',
+      '/api/user/message-contacts?page=2&limit=20',
+    ]);
+    expect(rows().props.rows).toHaveLength(25);
+    expect(rows().props.rows[24].fullName).toBe('Member 24');
+    expect(requests('PATCH', '/api/user/messages/read')).toHaveLength(0);
+  });
+  test('a preview requires matching participants and cannot read a different conversation', async () => {
+    routes['GET /api/user/messages'] = () =>
+      response({ messages: [incoming('Other chat', 'person1')] });
+    await openInbox();
+    await visible('person0');
+    await settle();
+    expect(contents()).not.toContain('Other chat');
+    expect(button('Chat with Member 00')).toBeDefined();
+  });
+  test('a new message supersedes a stalled preview and older history, even on a delayed response', async () => {
+    const { fire } = online();
+    const wait = delayed();
+    routes['GET /api/user/messages'] = () => wait.promise;
+    await openInbox();
+    await visible('person0');
+    await settle();
+    const fresh = incoming(
+      'Latest **arrival**',
+      'person0',
+      '2025-12-12T10:04:00Z',
+    );
+    await act(async () => fire('newMessage', { ...fresh, _id: 'new' }));
+    await act(async () =>
+      wait.resolve(response({ messages: [incoming('Old history')] })),
+    );
+    await act(async () =>
+      fire('newMessage', { ...incoming('Delayed echo'), _id: 'older' }),
+    );
+    await settle();
+    expect(contents()).toContain('Latest arrival');
+    expect(contents()).not.toContain('Old history');
+    expect(contents()).not.toContain('Delayed echo');
+    expect(summaryRequests()).toHaveLength(1);
+    expect(requests('PATCH', '/api/user/messages/read')).toHaveLength(0);
+  });
+  test('preview requests are bounded, cancelled on opening a chat, and never mixed into history', async () => {
+    const wait = delayed();
+    routes['GET /api/user/messages'] = (_, path) =>
+      path.endsWith('limit=1')
+        ? wait.promise
+        : response({ messages: [incoming('Open conversation')] });
+    await openInbox();
+    await visible(...people.slice(0, 6).map(c => c.id));
+    await settle();
+    expect(summaryRequests()).toHaveLength(2);
+    await press('Chat with Member 00');
+    await act(async () =>
+      wait.resolve(response({ messages: [incoming('Cancelled')] })),
+    );
+    expect(summaryRequests()).toHaveLength(2);
+    expect(contents()).toContain('Open conversation');
+    expect(contents()).not.toContain('Cancelled');
+  });
+  test('a fresh metadata timestamp invalidates the cached line and a failed preview leaves a usable conversation', async () => {
+    await openInbox();
+    await visible('person0');
+    await settle();
+    expect(contents()).toContain('From person0');
+    const newer = '2025-12-12T11:00:00Z';
+    routes['GET /api/user/message-contacts'] = () =>
+      response({ contacts: [{ ...people[0], lastMessageAt: newer }] });
+    routes['GET /api/user/messages'] = () => response({}, 403);
+    await act(async () =>
+      tree.root.findByType(RouteScroll).props.refreshControl.props.onRefresh(),
+    );
+    await settle();
+    expect(summaryRequests()).toHaveLength(2);
+    expect(contents()).not.toContain('From person0');
+    expect(button('Chat with Member 00')).toBeDefined();
+    routes['GET /api/user/messages'] = () =>
+      response({ messages: [incoming('Restored', 'person0', newer)] });
+    await act(async () =>
+      tree.root.findByType(RouteScroll).props.refreshControl.props.onRefresh(),
+    );
+    await settle();
+    expect(contents()).toContain('Restored');
+  });
+  test('no lookup for a person with no previous conversation or a name excluded by search', async () => {
+    routes['GET /api/user/message-contacts'] = () =>
+      response({ contacts: [people[0], { id: 'new', fullName: 'Mira Rao' }] });
+    await openInbox();
+    await visible('person0', 'new');
+    await typeIn('Search by name', '  MIRA   rao ');
+    await settle();
+    expect(button('Chat with Mira Rao')).toBeDefined();
+    expect(summaryRequests()).toHaveLength(0);
+  });
+  test('a failed next page pauses automatic loading until retry, then drops overlap', async () => {
+    let fail = true;
+    routes['GET /api/user/message-contacts'] = (_, path) =>
+      path.includes('page=1')
+        ? response({
+            contacts: people.slice(0, 20),
+            pagination: { hasNextPage: true },
+          })
+        : fail
+        ? response({}, 503)
+        : response({
+            contacts: people.slice(19),
+            pagination: { hasNextPage: false },
+          });
+    await openInbox();
+    await visible('person18');
+    await visible('person19');
+    expect(pages()).toHaveLength(2);
+    fail = false;
+    await press('Retry contacts');
+    await visible('person24');
+    expect(pages()).toHaveLength(3);
+    expect(rows().props.rows).toHaveLength(25);
+  });
+  test('a confirmed send updates its preview and an unsent draft remains private', async () => {
+    await openInbox();
+    await press('Chat with Member 00');
+    await typeIn('Write a message', '**Sent** text');
+    await press('Send to Member 00');
+    await typeIn('Write a message', 'Private note');
+    await press('All chats');
+    await visible('person0');
+    await settle();
+    expect(contents()).toContain('You: Sent text');
+    expect(contents()).toContain('Draft');
+    expect(contents()).not.toContain('Private note');
+    expect(summaryRequests()).toHaveLength(0);
+  });
+  test('attachment types are readable without filenames, paths or media credentials', () => {
+    for (const [fileName, label] of [
+      ['image.jpg', 'Photo'],
+      ['movie.mp4', 'Video'],
+      ['recording.m4a', 'Audio'],
+      ['report.pdf', 'Document'],
+      ['other.zip', 'Attachment'],
+    ]) {
+      expect(
+        previewText(
+          {
+            ...incoming(''),
+            fileName,
+            fileUrl: '/uploads/private?mediaToken=secret',
+          },
+          'me',
+        ),
+      ).toBe(label);
+    }
+  });
+  test('line breaks, style delimiters, long emoji, profile IDs and links are safe for a one-line summary', () => {
+    expect(previewText(incoming('**Study**\nCO~2~ *levels* 😊'), 'me')).toBe(
+      'Study CO₂ levels 😊',
+    );
+    expect(
+      previewText(
+        incoming(
+          'Meet https://thinkersocial.com/home?menu=profile&profileId=secret',
+        ),
+        'me',
+      ),
+    ).toBe('Meet Shared profile');
+    expect(
+      previewText(incoming('View https://example.com/doc?token=private'), 'me'),
+    ).toBe('View Link');
+    expect(previewText(incoming('👍'.repeat(135)), 'me')).toBe(
+      '👍'.repeat(119) + '…',
+    );
+  });
+});
 
 describe('Phase 6C vertical inbox', () => {
   test('a detour to the member profile keeps the draft and returns to the same thread', async () => {

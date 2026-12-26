@@ -65,12 +65,14 @@ const space = (size: number, key: string) => (
 export function WindowRows<T>({
   rows,
   rowKey,
+  onVisibleKeys,
   render,
   estimate = 260,
   initial = 24,
 }: {
   rows: readonly T[];
   rowKey: (row: T, index: number) => string;
+  onVisibleKeys?: (keys: string[]) => void;
   render: (row: T, index: number) => React.ReactNode;
   estimate?: number;
   initial?: number;
@@ -95,11 +97,30 @@ export function WindowRows<T>({
     total += heights?.get(cacheKey(id)) || estimate;
     return total;
   });
+  const previousVisible = useRef<string[]>([]);
   const recalc = useRef<() => void>(() => {});
   useLayoutEffect(() => {
     recalc.current = () => {
       if (!view?.height || top.current === undefined) return;
-      const next = rangeFor(ends, view.offset - top.current, view.height);
+      const y = view.offset - top.current;
+      const next = rangeFor(ends, y, view.height);
+      // Rows outside the viewport are mounted as a scroll buffer. They must
+      // not trigger preview requests or the next page until actually visible.
+      if (onVisibleKeys) {
+        let start = next.first,
+          end = next.last;
+        while (start < end && ends[start] <= y) start++;
+        while (end > start && (ends[end - 2] || 0) >= y + view.height) end--;
+        const visible = ids.slice(start, end);
+        const prev = previousVisible.current;
+        if (
+          prev.length !== visible.length ||
+          visible.some((id, i) => id !== prev[i])
+        ) {
+          previousVisible.current = visible;
+          onVisibleKeys(visible);
+        }
+      }
       if (next.first !== range.first || next.last !== range.last)
         setRange(next);
     };

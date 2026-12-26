@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { newestMessage, useInboxPreviews } from './inboxPreviews';
 import { total } from './inboxAlerts';
 import { getMessageContacts, getMessages, getUserDetail } from './api';
 import type { Contact, Message } from './api';
@@ -96,13 +97,22 @@ export function useMessageThreads(
     searching && contactState.hasMore,
   );
   const rows = directory.data || contactState.data || noContacts;
+  const { cache, rememberPreview, loadPreview } = useInboxPreviews(
+    token,
+    userId,
+  );
   const [activity, setActivity] = useState<Record<string, number>>({});
-  const noteActivity = useCallback((id: string, time: number) => {
-    if (!time) return;
-    setActivity(prev =>
-      (prev[id] || 0) >= time ? prev : { ...prev, [id]: time },
-    );
-  }, []);
+  const noteActivity = useCallback(
+    (id: string, row: Message, liveEvent = false) => {
+      const time = messageTime(row.timestamp) || (liveEvent ? Date.now() : 0);
+      rememberPreview(id, row, time);
+      if (time)
+        setActivity(prev =>
+          (prev[id] || 0) >= time ? prev : { ...prev, [id]: time },
+        );
+    },
+    [rememberPreview],
+  );
   const [fromList, setFromList] = useRouteState('selectedInInbox', false);
   // A refresh may re-order or temporarily replace a page of contacts.
   // Retain the chosen recipient so that draft text never moves to another chat.
@@ -176,6 +186,10 @@ export function useMessageThreads(
   useEffect(() => {
     if (share && !usedShare) consumeShare(true);
   }, [share, usedShare, consumeShare]);
+  const privatePeers = useMemo(
+    () => new Set(Object.keys(threads).filter(id => threads[id].private)),
+    [threads],
+  );
   const thread = selected ? threads[selected] || empty : empty;
   const history = useRef(0);
   const reading = useRef(false);
@@ -213,10 +227,8 @@ export function useMessageThreads(
             !row.sender || !row.receiver || participant(row, userId) === id,
         );
         pageRows.forEach(rememberMessage);
-        noteActivity(
-          id,
-          Math.max(0, ...pageRows.map(m => messageTime(m.timestamp))),
-        );
+        if (page === 1 && pageRows.length)
+          noteActivity(id, newestMessage(pageRows));
         update(id, prev => ({
           ...prev,
           loading: false,
@@ -275,7 +287,7 @@ export function useMessageThreads(
     () =>
       subscribe((message, id) => {
         const currentState = latest.current;
-        noteActivity(id, messageTime(message.timestamp) || Date.now());
+        noteActivity(id, message, true);
         if (!currentState.contactState.data?.some(c => c.id === id))
           currentState.contactState.refresh();
         if (id !== currentState.selected || currentState.thread.private) return;
@@ -380,10 +392,7 @@ export function useMessageThreads(
             row => participant(row, userId) === selected,
           );
           items.forEach(rememberMessage);
-          noteActivity(
-            selected,
-            Math.max(0, ...items.map(m => messageTime(m.timestamp))),
-          );
+          if (items.length) noteActivity(selected, newestMessage(items));
           update(selected, prev => {
             // A REST send has no server id. Replace one local placeholder for each
             // matching confirmed sender copy, even for repeated identical text.
@@ -553,7 +562,7 @@ export function useMessageThreads(
             })),
         );
       } else result = await deliver(socket, token, userId, receiver, outgoing);
-      noteActivity(receiver, messageTime(result.timestamp) || Date.now());
+      noteActivity(receiver, result, true);
       const list = latest.current.contactState;
       if (!list.data?.some(c => c.id === receiver)) list.refresh();
       update(receiver, prev => ({
@@ -585,6 +594,10 @@ export function useMessageThreads(
     contactState,
     contacts,
     directory,
+    active,
+    previews: cache,
+    loadPreview,
+    privatePeers,
     query,
     setQuery,
     filter,

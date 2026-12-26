@@ -6,8 +6,8 @@
 | --- | --- |
 | App name | ThinkerSocial |
 | Android application ID | com.thinkersocial.mobile |
-| Version | 1.6.3 |
-| Version code | 19 |
+| Version | 1.6.4 |
+| Version code | 20 |
 | Minimum Android API | 24 |
 | Target Android API | 36 |
 | Suggested category | Social |
@@ -44,4 +44,4 @@ An account and an internet connection are required for community features.
 
 ## What's new
 
-Find recent conversations at the top of Messages. Search by name or show unread chats and online contacts. Browse the list without marking messages as read, then tap a name to open the conversation.
+Preview the latest message or attachment in each conversation. More contacts load as you scroll. Search by name and filter for unread or online contacts without marking messages as read.

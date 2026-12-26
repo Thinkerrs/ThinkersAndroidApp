@@ -1,4 +1,5 @@
-import React, { useRef } from 'react';
+import { useVisiblePreviews } from './inboxPreviews';
+import React, { useRef, useEffect, useMemo, useState } from 'react';
 import {
   Keyboard,
   Pressable,
@@ -17,6 +18,10 @@ import { More } from './usePages';
 import { colors } from './theme';
 import type { Contact } from './api';
 import type { useMessageThreads } from './useMessageThreads';
+
+function normalized(value: string) {
+  return value.trim().toLowerCase().replace(/\s+/g, ' ');
+}
 
 type Props = {
   model: ReturnType<typeof useMessageThreads>;
@@ -42,16 +47,56 @@ export function ConversationList({
     ready,
   } = model;
   const scroll = useRef<React.ElementRef<typeof ScrollView>>(null);
-  const search = query.trim().toLowerCase();
+  const search = normalized(query);
+  const [onScreen, setOnScreen] = useState<string[]>([]);
+  const { previews, loadPreview, active, privatePeers } = model;
   const filtered = !!search || filter !== 'All';
-  const visible = contacts.filter(
-    c =>
-      (!search ||
-        (c.fullName || 'Thinkers member').toLowerCase().includes(search)) &&
-      (filter === 'All' ||
-        (filter === 'Online' ? c.isOnline : c.unreadCount > 0)),
+  const visible = useMemo(
+    () =>
+      contacts.filter(
+        c =>
+          (!search ||
+            normalized(c.fullName || 'Thinkers member').includes(search)) &&
+          (filter === 'All' ||
+            (filter === 'Online' ? c.isOnline : c.unreadCount > 0)),
+      ),
+    [contacts, search, filter],
   );
-  const canPage = !directory.data && !directory.loading;
+  const canPage = !filtered && !directory.data && !directory.loading;
+  const shown = useMemo(
+    () =>
+      active
+        ? visible.filter(
+            c => onScreen.includes(c.id) && !privatePeers.has(c.id),
+          )
+        : [],
+    [visible, onScreen, active, privatePeers],
+  );
+  useVisiblePreviews(shown, previews, loadPreview, contactState.revision);
+
+  // Request one more page when any of the last three rows becomes visible.
+  // Keep the explicit control for accessibility and as a fallback on short
+  // or overlapping pages. A failed request waits for the user's retry.
+  const requested = useRef('');
+  useEffect(() => {
+    if (
+      !active ||
+      !canPage ||
+      !contactState.hasMore ||
+      contactState.loading ||
+      contactState.problem
+    )
+      return;
+    const key = contactState.revision + '-' + visible.length;
+    if (
+      !visible.length ||
+      requested.current === key ||
+      !visible.slice(-3).some(c => onScreen.includes(c.id))
+    )
+      return;
+    requested.current = key;
+    contactState.more();
+  }, [canPage, active, contactState, visible, onScreen]);
   const empty =
     !visible.length &&
     !contactState.loading &&
@@ -147,11 +192,22 @@ export function ConversationList({
         <WindowRows
           rows={visible}
           rowKey={c => c.id}
-          estimate={83}
+          estimate={103}
+          onVisibleKeys={setOnScreen}
           render={(c, i) => {
             const name = c.fullName || 'Thinkers member';
             const time = conversationTime(c.at);
             const unread = c.unreadCount > 0;
+            const summary = previews.get(c.id);
+            const preview =
+              active &&
+              onScreen.includes(c.id) &&
+              c.hasHistory &&
+              !privatePeers.has(c.id) &&
+              summary &&
+              summary.at >= c.at
+                ? summary.line
+                : '';
             return (
               <View>
                 {!filtered &&
@@ -179,6 +235,7 @@ export function ConversationList({
                     accessibilityLabel={'Chat with ' + name}
                     accessibilityHint={[
                       time,
+                      preview,
                       c.isOnline ? 'Online' : '',
                       unread ? c.unreadCount + ' unread' : '',
                       model.hasDraft(c.id) ? 'Draft' : '',
@@ -217,6 +274,15 @@ export function ConversationList({
                         </View>
                       )}
                     </View>
+                    {c.hasHistory && (
+                      <Text
+                        style={[s.preview, unread && s.unreadPreview]}
+                        numberOfLines={1}
+                        ellipsizeMode="tail"
+                      >
+                        {preview}
+                      </Text>
+                    )}
                   </Pressable>
                 </View>
               </View>
@@ -373,6 +439,8 @@ const s = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.border,
   },
+  preview: { fontSize: 14, lineHeight: 19, minHeight: 19, color: colors.muted },
+  unreadPreview: { color: colors.navy, fontWeight: '600' },
   pressed: { backgroundColor: colors.background },
   name: { flex: 1, fontWeight: '700', color: colors.navy, fontSize: 16 },
   time: { fontSize: 12, color: colors.muted, maxWidth: '45%' },

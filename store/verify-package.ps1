@@ -57,10 +57,10 @@ $zip = [IO.Compression.ZipFile]::OpenRead($apkPath)
 try {
     $reader = [IO.StreamReader]::new($zip.GetEntry('assets/index.android.bundle').Open(),[Text.Encoding]::ASCII)
     try { $bundle = $reader.ReadToEnd() } finally { $reader.Dispose() }
-    foreach ($token in 'https://api.thinkersocial.com','https://thinkersocial.com','https://thinkersocial.com/assets/','Post preview','Search conversations','All chats','No unread messages','Message formatting','Message preview','Superscript','Subscript','tryAllTransports','privacy@thinkersocial.com','Request account deletion') {
+    foreach ($token in 'https://api.thinkersocial.com','https://thinkersocial.com','https://thinkersocial.com/assets/','Post preview','onVisibleKeys','loadPreview','Search conversations','All chats','No unread messages','Message formatting','Message preview','Superscript','Subscript','tryAllTransports','privacy@thinkersocial.com','Request account deletion') {
         Assert-InText $bundle $token
     }
-    foreach ($token in 'Phase6COfflineTest','Phase6BOfflineTest','PostChatScreensTest','https://app.thinkersocial.com','Phase6OfflineScreens','Phase5PrivateTest','https://dev.thinkersocial.com','http://10.0.2.2:') {
+    foreach ($token in 'Phase6DOfflineTest','Phase6COfflineTest','Phase6BOfflineTest','PostChatScreensTest','https://app.thinkersocial.com','Phase6OfflineScreens','Phase5PrivateTest','https://dev.thinkersocial.com','http://10.0.2.2:') {
         if ($bundle.Contains($token)) { throw "Non-production marker $token" }
     }
 } finally { $zip.Dispose() }
