@@ -69,7 +69,10 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
   removeItem: jest.fn(),
 }));
 jest.mock('../src/socket', () => ({
-  connectThinkerSocket: jest.fn(() => ({ on: jest.fn(), disconnect: jest.fn() })),
+  connectThinkerSocket: jest.fn(() => ({
+    on: jest.fn(),
+    disconnect: jest.fn(),
+  })),
 }));
 
 jest.mock('react-native-keychain', () => ({
@@ -4559,18 +4562,16 @@ describe('Phase 4A sign-in and verified registration', () => {
         'react-native/Libraries/Network/FormData',
       ).default;
       await fill('Investor');
-      jest
-        .mocked(launchImageLibrary)
-        .mockResolvedValueOnce({
-          assets: [
-            {
-              uri: 'file:///profile.jpg',
-              fileName: 'profile.jpg',
-              type: 'image/jpeg',
-              fileSize: 5142,
-            },
-          ],
-        });
+      jest.mocked(launchImageLibrary).mockResolvedValueOnce({
+        assets: [
+          {
+            uri: 'file:///profile.jpg',
+            fileName: 'profile.jpg',
+            type: 'image/jpeg',
+            fileSize: 5142,
+          },
+        ],
+      });
       await press('Add a profile photo (optional)');
       expect(button('Remove photo')).toBeDefined();
       await press('I accept the Terms & Conditions');
@@ -5031,7 +5032,8 @@ describe('Phase 4B messaging', () => {
       await act(async () => {
         socket.disconnect();
       });
-      routes['GET /api/user/messages'] = () => response({ messages: [incoming] });
+      routes['GET /api/user/messages'] = () =>
+        response({ messages: [incoming] });
       await act(async () => {
         jest.advanceTimersByTime(4100);
       });
@@ -5299,7 +5301,19 @@ describe('Phase 4B messaging', () => {
   ])('composes and renders web %s markers with emoji', async (name, mark) => {
     await openChat();
     await typeIn('Write a message', 'Hello');
+    await press('Message formatting');
+    await act(async () => {
+      draft().props.onSelectionChange({
+        nativeEvent: { selection: { start: 0, end: 5 } },
+      });
+    });
     await press(name);
+    const end = draft().props.value.length;
+    await act(async () => {
+      draft().props.onSelectionChange({
+        nativeEvent: { selection: { start: end, end } },
+      });
+    });
     await press('Emoji');
     await press('👍');
     await press('Send to Alex');
@@ -5658,7 +5672,9 @@ describe('Create and edit use web post formatting', () => {
     await act(async () => {
       const p = field(placeholder).props;
       p.onFocus();
-      p.onSelectionChange({ nativeEvent: { selection: { start: offset, end } } });
+      p.onSelectionChange({
+        nativeEvent: { selection: { start: offset, end } },
+      });
     });
   }
   test('formatting targets the selected field and posts a web-compatible title and body', async () => {
@@ -5743,5 +5759,190 @@ describe('Create and edit use web post formatting', () => {
     expect(contents()).not.toContain('**');
     await act(async () => link().props.onPress());
     expect(open.mock.calls.map(c => c[0])).toEqual([url, url]);
+  });
+});
+
+describe('Phase 6B message editor', () => {
+  async function caret(offset: number, end = offset) {
+    await act(async () => {
+      draft().props.onSelectionChange({
+        nativeEvent: { selection: { start: offset, end } },
+      });
+    });
+  }
+  const value = () => draft().props.value;
+  const active = (label: string) =>
+    button(label).props.accessibilityState.selected;
+  test('the toolbar starts compact and Enter is reserved for a newline', async () => {
+    await openChat();
+    expect(button('Message formatting').props.accessibilityState.expanded).toBe(
+      false,
+    );
+    expect(draft().props.multiline).toBe(true);
+    expect(draft().props.submitBehavior).toBe('newline');
+    await typeIn('Write a message', 'Plan\nOne more thought');
+    await press('Message formatting');
+    expect(button('Bold')).toBeDefined();
+    await press('Message formatting');
+    expect(value()).toBe('Plan\nOne more thought');
+    expect(sends()).toHaveLength(0);
+    await press('Send to Alex');
+    expect(sends()[0].body.text).toBe('Plan\nOne more thought');
+  });
+  test('a caret in the middle formats only newly inserted text and can leave the style', async () => {
+    await openChat();
+    await typeIn('Write a message', 'Hi there');
+    await caret(3);
+    await press('Message formatting');
+    await press('Bold');
+    expect(value()).toBe('Hi there');
+    expect(active('Bold')).toBe(true);
+    await typeIn('Write a message', 'Hi new there');
+    expect(value()).toBe('Hi **new **there');
+    expect(active('Bold')).toBe(true);
+    await press('Bold');
+    expect(active('Bold')).toBe(false);
+    expect(value()).toBe('Hi **new **there');
+    await press('Send to Alex');
+    expect(sends()[0].body.text).toBe('Hi **new **there');
+  });
+  test('rapid Android input can deliver multiple raw keystrokes before seeing the formatted draft', async () => {
+    await openChat();
+    await press('Message formatting');
+    await press('Bold');
+    for (const word of ['G', 'Ga', 'Gar', 'Garden']) {
+      await typeIn('Write a message', word);
+      expect(value()).toBe('**' + word + '**');
+    }
+    await typeIn('Write a message', '**Gardens**');
+    expect(value()).toBe('**Gardens**');
+    await press('Send to Alex');
+    expect(sends()[0].body.text).toBe('**Gardens**');
+  });
+  test('removing a style from a selected word preserves styling on either side', async () => {
+    await openChat();
+    await typeIn('Write a message', '**One two three**');
+    await press('Message formatting');
+    await caret(6, 9);
+    await press('Bold');
+    expect(value()).toBe('**One **two** three**');
+  });
+  test('an armed format creates no empty message and can be cancelled', async () => {
+    await openChat();
+    await press('Message formatting');
+    await press('Italic');
+    expect(value()).toBe('');
+    expect(button('Send to Alex').props.disabled).toBe(true);
+    await press('Italic');
+    expect(active('Italic')).toBe(false);
+    await typeIn('Write a message', 'plain');
+    expect(value()).toBe('plain');
+    await caret(2);
+    await press('Bold');
+    await caret(4);
+    expect(active('Bold')).toBe(false);
+  });
+  test('stacked toolbar choices apply only to a selected phrase and can be undone', async () => {
+    await openChat();
+    await typeIn('Write a message', 'New idea here');
+    await press('Message formatting');
+    await caret(4, 8);
+    await press('Bold');
+    await press('Italic');
+    expect(value()).toBe('New ***idea*** here');
+    expect(active('Bold')).toBe(true);
+    expect(active('Italic')).toBe(true);
+    await press('Preview');
+    expect(contents()).toContain('New idea here');
+    expect(contents()).not.toContain('***');
+    await press('Italic');
+    expect(value()).toBe('New **idea** here');
+    await press('Bold');
+    expect(value()).toBe('New idea here');
+  });
+  test('superscript and subscript have the same draft, preview and sent representation as posts', async () => {
+    await openChat();
+    await typeIn('Write a message', 'CO2 and m2');
+    await press('Message formatting');
+    await caret(9, 10);
+    await press('Superscript');
+    await caret(2, 3);
+    await press('Subscript');
+    expect(value()).toBe('CO~2~ and m^2^');
+    await press('Preview');
+    expect(contents()).toContain('CO₂ and m²');
+    await press('Hide preview');
+    expect(contents()).not.toContain('CO₂ and m²');
+    await press('Send to Alex');
+    expect(sends()[0].body.text).toBe('CO~2~ and m^2^');
+    expect(contents()).toContain('CO₂ and m²');
+    expect(value()).toBe('');
+  });
+  test('emoji inserts at the saved cursor, leaves the suffix alone and can replace selected text', async () => {
+    await openChat();
+    await typeIn('Write a message', 'Hi Alex');
+    await caret(2);
+    await press('Emoji');
+    await press('😊');
+    expect(value()).toBe('Hi😊 Alex');
+    await caret(2, 4);
+    await press('Emoji');
+    await press('👍');
+    expect(value()).toBe('Hi👍 Alex');
+  });
+  test('preview and pending formats are isolated by recipient', async () => {
+    await openChat();
+    await typeIn('Write a message', 'Alex only');
+    await press('Message formatting');
+    await press('Preview');
+    await press('Italic');
+    await press('Chat with Blair');
+    expect(contents()).not.toContain('Alex only');
+    await typeIn('Write a message', 'For Blair');
+    expect(value()).toBe('For Blair');
+    await press('Chat with Alex');
+    expect(value()).toBe('Alex only');
+    expect(button('Message formatting').props.accessibilityState.expanded).toBe(
+      false,
+    );
+    await press('Message formatting');
+    expect(active('Italic')).toBe(false);
+  });
+  test('long messages keep their text when a formatting operation would exceed the server limit', async () => {
+    await openChat();
+    const msg = 'A'.repeat(4999);
+    await typeIn('Write a message', msg);
+    await press('Message formatting');
+    await caret(0, 1);
+    await press('Underline');
+    expect(value()).toBe(msg);
+    expect(contents()).toContain('Not enough space');
+    expect(draft().props.maxLength).toBe(5000);
+    await press('Send to Alex');
+    expect(sends()[0].body.text).toBe(msg);
+  });
+  test('a formatted incoming link keeps all its path and no closing markers', async () => {
+    const url = 'https://example.org/a_b_c';
+    const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+    routes['GET /api/user/messages'] = () =>
+      response({
+        messages: [
+          {
+            sender: 'a',
+            receiver: 'me',
+            text: 'Visit **' + url + '** today',
+            isRead: true,
+          },
+        ],
+      });
+    await openChat();
+    const link = tree.root.findAll(
+      n =>
+        n.props.accessibilityRole === 'link' &&
+        n.props.accessibilityLabel === url,
+    )[0];
+    await act(async () => link.props.onPress());
+    expect(open).toHaveBeenCalledWith(url);
+    expect(contents()).not.toContain('**');
   });
 });

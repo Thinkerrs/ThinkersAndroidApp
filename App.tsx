@@ -12,7 +12,7 @@ import {
 } from './src/LiveInbox';
 import { runStyle, scriptText } from './src/PostFields';
 import { postRuns } from './src/postFormatting';
-import { ChatTools, Formatted } from './src/ChatTools';
+import { ChatTools } from './src/ChatTools';
 import { sharedProfile } from './src/chatModel';
 import { ProfileActions } from './src/ProfileActions';
 import React, { useCallback, useEffect, useState, useRef } from 'react';
@@ -1131,18 +1131,13 @@ function formatPostDate(value?: string): string {
 function LinkedPostText({
   text,
   title,
-  formatted,
 }: {
-  formatted?: boolean;
   text: string;
   title?: boolean;
 }) {
   const { go, userId } = useInboxState();
   const [expanded, setExpanded] = useState(false);
-  const runs = React.useMemo(
-    () => postRuns(text, formatted ? 'plain' : 'post'),
-    [text, formatted],
-  );
+  const runs = React.useMemo(() => postRuns(text), [text]);
   const length = runs.reduce((n, run) => n + run.text.length, 0);
   const collapsed = !expanded && length > 280;
   let remaining = collapsed ? 280 : length;
@@ -1154,8 +1149,7 @@ function LinkedPostText({
       visible = visible.slice(0, -1);
     remaining -= run.text.length;
     if (!run.url) {
-      if (formatted) pieces.push(<Formatted key={index} value={visible} />);
-      else if (!run.marks.length) pieces.push(visible);
+      if (!run.marks.length) pieces.push(visible);
       else
         pieces.push(
           <Text key={index} style={runStyle(run.marks)}>
@@ -2271,7 +2265,7 @@ function LiveMessagesScreen({
                     {message.sender === userId ? 'You' : recipient}
                   </Text>
                   {!!message.text && (
-                    <LinkedPostText formatted text={message.text} />
+                    <LinkedPostText text={message.text} />
                   )}
                   {message.fileUrl && (
                     <PostAttachment
@@ -2337,7 +2331,6 @@ function LiveMessagesScreen({
           <ChatTools
             model={model}
             recipient={recipient}
-            inputStyle={styles.composerInput}
             sendButton={
               <Pressable
                 accessibilityLabel={'Send to ' + recipient}
@@ -3674,7 +3667,7 @@ const styles = StyleSheet.create({
   createPrompt: {backgroundColor: colors.surface, borderRadius: 16, padding: 12, flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderColor: colors.border, marginBottom: 16}, avatar: {width: 38, height: 38, borderRadius: 19, backgroundColor: '#E9ECFF', justifyContent: 'center', alignItems: 'center', marginRight: 10}, avatarImage: {width: '100%', height: '100%', borderRadius: 19}, avatarImageSmall: {width: '100%', height: '100%', borderRadius: 22}, avatarText: {fontSize: 16, color: colors.primary, fontWeight: '800'}, promptText: {flex: 1, color: colors.muted, fontSize: 13}, addText: {fontSize: 25, color: colors.primary}, tabRow: {flexDirection:'row',flexWrap:'wrap',gap:7,marginBottom:8}, feedTab: {minHeight:48,justifyContent:'center',paddingHorizontal: 10, paddingVertical: 8, borderRadius: 10, backgroundColor: '#EEF0F6'}, feedTabActive: {backgroundColor: colors.primary}, feedTabText: {fontSize: 11, color: colors.text, fontWeight: '700'}, feedTabTextActive: {color: colors.surface},
   card: {backgroundColor: colors.surface, borderRadius: 16, padding: 14, marginBottom: 12, borderWidth: 1, borderColor: colors.border}, postHeaderRow: {flexDirection: 'row', alignItems: 'center', marginBottom: 10}, postHeader: {flexDirection: 'row', alignItems: 'center'}, postHeaderAuthor: {flex: 1, minWidth: 0}, postName: {fontSize: 14, fontWeight: '800', color: colors.navy}, postMeta: {fontSize: 11, color: colors.muted, marginTop: 3}, postTypeLabel: {fontSize: 11, color: colors.primary, fontWeight: '800', marginTop: 3}, moreButton: {minHeight:48,width:48,alignItems:'center',justifyContent:'center'}, more: {color: colors.muted, fontWeight: '800', letterSpacing: 1}, postText: {fontSize: 14, color: colors.text, lineHeight: 20}, postLink: {color: colors.primary, textDecorationLine: 'underline'}, readMore: {color: colors.primary, fontWeight: '800', fontSize: 12, marginTop: 6}, actionRow: {flexDirection: 'row', alignItems:'center',flexWrap:'wrap',columnGap:2,justifyContent: 'space-between', marginTop: 14, paddingTop: 4, borderTopWidth: 1, borderTopColor: '#F0F1F4'}, action: {fontSize: 12, color: colors.muted, fontWeight: '700'}, commentBox: {marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: colors.border}, commentInput: {backgroundColor: colors.background, borderRadius: 10, paddingHorizontal: 12, minHeight: 42, color: colors.text}, commentButton: {alignSelf: 'flex-end', backgroundColor: colors.primary, borderRadius: 9, paddingHorizontal: 16, paddingVertical: 9, marginTop: 7}, commentButtonText: {color: colors.surface, fontWeight: '800'}, commentText: {fontSize: 12, color: colors.text, lineHeight: 17, marginTop: 9}, commentAuthor: {fontWeight: '800', color: colors.navy}, profileDataCard: {backgroundColor: colors.surface, borderRadius: 16, borderWidth: 1, borderColor: colors.border, padding: 14, marginTop: 14}, profileDataRow: {flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: colors.border}, profileDataLabel: {fontSize: 12, color: colors.muted, fontWeight: '700'}, profileDataValue: {fontSize: 12, color: colors.text, maxWidth: '58%', textAlign: 'right'}, profileDataValueWide: {fontSize: 13, color: colors.text, lineHeight: 19}, profileTabsCard: {backgroundColor: colors.surface, borderRadius: 16, borderWidth: 1, borderColor: colors.border, padding: 12, marginTop: 14}, profileTabRow: {gap: 8, paddingVertical: 4}, profileTabButton: {minHeight:48,justifyContent:'center',paddingHorizontal: 12, paddingVertical: 9, borderRadius: 10, backgroundColor: '#EEF0F6'}, profileTabButtonActive: {backgroundColor: colors.primary}, profileTabButtonText: {fontSize: 11, color: colors.text, fontWeight: '700'}, profileTabButtonTextActive: {color: colors.surface}, profileTabLoader: {marginVertical: 22}, profileTabData: {marginTop: 10}, profileFieldBlock: {paddingVertical: 9, borderBottomWidth: 1, borderBottomColor: colors.border}, profileFieldInput: {backgroundColor: colors.background, borderRadius: 9, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 10, minHeight: 42, marginTop: 5, color: colors.text}, editProfileImage: {alignItems: 'center', marginVertical: 10}, mediaPlaceholder: {height: 130, backgroundColor: '#DDE5F8', borderRadius: 12, justifyContent: 'center', alignItems: 'center', marginTop: 12}, videoLarge: {height: 190, backgroundColor: '#CBD5F4', borderRadius: 16, justifyContent: 'center', alignItems: 'center', marginVertical: 14}, playCircle: {fontSize: 34, color: colors.primary}, mediaText: {fontSize: 12, color: colors.navy, fontWeight: '800', marginTop: 6},
   searchInput: {backgroundColor: colors.surface, borderRadius: 12, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 14, minHeight: 48, color: colors.text, marginBottom: 18}, input: {backgroundColor: colors.surface, borderRadius: 12, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 13, minHeight: 48, color: colors.text, marginBottom: 14}, multiline: {minHeight: 120, paddingTop: 12}, fieldLabel: {fontSize: 12, fontWeight: '800', color: colors.navy, marginBottom: 7, marginTop: 8}, chipRow: {flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10}, chip: {backgroundColor: '#EEF0F6', borderRadius: 99, paddingHorizontal: 11, paddingVertical: 8, fontSize: 11, color: colors.text, fontWeight: '700'}, filterCard: {backgroundColor: colors.surface, borderRadius: 14, borderWidth: 1, borderColor: colors.border, padding: 13, gap: 13}, filterText: {fontSize: 13, color: colors.text}, buttonRow: {flexDirection: 'row', gap: 10, marginTop: 8}, primaryButtonSmall: {flex: 1, backgroundColor: colors.action, paddingVertical: 14, borderRadius: 12, alignItems: 'center'}, secondaryButton: {minHeight:48,justifyContent:'center',borderWidth: 1, borderColor: colors.primary, paddingVertical: 13, borderRadius: 12, alignItems: 'center', paddingHorizontal: 20}, secondaryButtonText: {color: colors.primary, fontWeight: '800'}, infoBox: {backgroundColor: '#E8F2FF', padding: 12, borderRadius: 12, marginBottom: 8}, infoText: {fontSize: 12, color: colors.navy, lineHeight: 18},
-  groupTitle: {fontSize: 13, fontWeight: '800', color: colors.navy, paddingVertical: 10}, recipientRow: {flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 32}, followButton: {minWidth: 164, paddingHorizontal: 20}, contactCard: {width: 220, marginRight: 10}, messageRow: {backgroundColor: colors.surface, borderRadius: 14, padding: 12, flexDirection: 'row', alignItems: 'center', marginBottom: 8, borderWidth: 1, borderColor: colors.border}, onlineDot: {position: 'absolute', width: 10, height: 10, borderRadius: 5, backgroundColor: colors.success, bottom: 0, right: 1, borderWidth: 2, borderColor: colors.surface}, mutedText: {fontSize: 12, color: colors.muted, lineHeight: 18}, composer: {paddingVertical: 10, backgroundColor: colors.surface, flexDirection: 'row', alignItems: 'center'}, composerInput: {flex: 1, backgroundColor: colors.background, borderRadius: 22, paddingHorizontal: 15, minHeight: 48, color: colors.text}, sendButton: {width: 48, height: 48, borderRadius: 24, backgroundColor: colors.primary, justifyContent: 'center', alignItems: 'center', marginLeft: 8}, sendText: {color: colors.surface, fontSize: 18},
+  groupTitle: {fontSize: 13, fontWeight: '800', color: colors.navy, paddingVertical: 10}, recipientRow: {flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 32}, followButton: {minWidth: 164, paddingHorizontal: 20}, contactCard: {width: 220, marginRight: 10}, messageRow: {backgroundColor: colors.surface, borderRadius: 14, padding: 12, flexDirection: 'row', alignItems: 'center', marginBottom: 8, borderWidth: 1, borderColor: colors.border}, onlineDot: {position: 'absolute', width: 10, height: 10, borderRadius: 5, backgroundColor: colors.success, bottom: 0, right: 1, borderWidth: 2, borderColor: colors.surface}, mutedText: {fontSize: 12, color: colors.muted, lineHeight: 18}, composer: {paddingVertical: 10, backgroundColor: colors.surface, flexDirection: 'row', alignItems: 'center'}, sendButton: {width: 48, height: 48, borderRadius: 24, backgroundColor: colors.primary, justifyContent: 'center', alignItems: 'center', marginLeft: 8}, sendText: {color: colors.surface, fontSize: 18},
   notificationRow: {backgroundColor: colors.surface, borderRadius: 14, padding: 13, flexDirection: 'row', alignItems: 'center', marginBottom: 8, borderWidth: 1, borderColor: colors.border}, notificationIcon: {fontSize: 22, color: colors.primary, marginRight: 12}, unreadDot: {width: 8, height: 8, borderRadius: 4, backgroundColor: colors.action}, emptyState: {padding: 26, alignItems: 'center', justifyContent: 'center', flex: 1}, emptyTitle: {fontSize: 18, fontWeight: '800', color: colors.navy, marginBottom: 6},
   profileHero: {backgroundColor: colors.surface, borderRadius: 18, alignItems: 'center', padding: 20, borderWidth: 1, borderColor: colors.border}, profileAvatar: {width: 88, height: 88, borderRadius: 44, borderWidth: 4, backgroundColor: '#EEF0FF', justifyContent: 'center', alignItems: 'center', marginBottom: 10}, profileAvatarImage: {width: '100%', height: '100%', borderRadius: 44}, profileAvatarText: {fontSize: 32, color: colors.primary, fontWeight: '800'}, profileGrid: {marginBottom:16,flexDirection: 'row', flexWrap: 'wrap', gap: 9}, profileItem: {flexBasis:132, flexGrow:1, flexShrink:1, backgroundColor:colors.surface,borderRadius:14,padding:13,borderWidth:1,borderColor:colors.border}, profileItemIcon: {fontSize: 20, color: colors.primary}, profileItemText: {fontSize: 13, color: colors.navy, fontWeight: '800', marginTop: 5, marginBottom: 3}, upgradeCard: {backgroundColor: '#E9ECFF', padding: 16, borderRadius: 16, marginTop: 16, marginBottom: 14}, upgradeTitle: {fontSize: 16, color: colors.primaryDark, fontWeight: '800', marginBottom: 4}, mediaGrid: {flexDirection: 'row', flexWrap: 'wrap', gap: 10}, mediaTile: {width: '48%', backgroundColor: colors.surface, borderRadius: 14, padding: 18, borderWidth: 1, borderColor: colors.border, minHeight: 130}, mediaTileIcon: {fontSize: 30, color: colors.primary, marginBottom: 14},
   loadMoreButton: {alignSelf: 'center', backgroundColor: colors.primary, borderRadius: 12, paddingHorizontal: 24, paddingVertical: 12, marginVertical: 10}, loadMoreText: {color: colors.surface, fontWeight: '800'}, actionCount: {fontSize: 12, color: colors.primary, fontWeight: '800', paddingHorizontal: 3}, actionUserRow: {flexDirection: 'row', alignItems: 'center', paddingVertical: 11, borderBottomWidth: 1, borderBottomColor: colors.border},

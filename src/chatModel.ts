@@ -29,6 +29,7 @@ export function sharedProfile(url: string) {
     url,
   )?.[1];
 }
+export const messageLimit = 5000;
 export function shareText(id: string, caption: string) {
   return [caption.trim(), profileUrl(id)].filter(Boolean).join('\n');
 }
@@ -42,7 +43,7 @@ export async function deliver(
   receiver: string,
   text: string,
 ): Promise<Message> {
-  if (!text.trim() || text.length > 5000)
+  if (!text.trim() || text.length > messageLimit)
     throw Error('Enter a message of up to 5,000 characters.');
   if (!socket?.connected) {
     const result = await sendMessage(token, sender, receiver, text);

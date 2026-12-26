@@ -41,7 +41,7 @@ export function scriptText(text: string, styles: string[]) {
   return text.replace(/[0-9a-z+=()-]/g, c => glyphs[normal.indexOf(c)]);
 }
 
-function Preview({ value, title = false }: { value: string; title?: boolean }) {
+export function InlinePreview({ value, title = false }: { value: string; title?: boolean }) {
   if (!value) return null;
   return (
     <Text style={title ? s.title : s.previewText}>
@@ -230,8 +230,8 @@ export function PostFields({
           {!title && !content && (
             <Text style={s.hint}>Start typing to see your post here.</Text>
           )}
-          <Preview value={title} title />
-          <Preview value={content} />
+          <InlinePreview value={title} title />
+          <InlinePreview value={content} />
         </View>
       )}
     </>

@@ -64,11 +64,12 @@ export type Run = { text: string; marks: string[]; url?: string };
 
 // Parse the site's paired markers as native text. A URL is atomic, including
 // underscores or tildes in paths. Never interpret a post as HTML.
-export function postRuns(source: string, mode: 'post' | 'plain' = 'post') {
+export type StyleSpan = Range & { marker: string };
+export function postRuns(source: string, onStyle?: (span: StyleSpan) => void) {
   const result: Run[] = [];
-  function read(input: string, styles: string[]) {
+  function read(input: string, styles: string[], offset: number) {
     const pattern =
-      /(?:https?:\/\/|www\.)[^\s<>"']+|\b(?:[a-z0-9-]{1,63}\.)+[a-z]{2,24}\b(?:\/[^\s<>"']*)?|\*\*\*[^*]+\*\*\*|\*\*[^*]+(?:\*[^*]+\*[^*]*)*\*\*|__(?:(?!__).)+__|\*[^*]+(?:\*\*[^*]+\*\*[^*]*)*\*|\^[^^]+\^|~[^~]+~|_[^_]+_/gi;
+      /(?:https?:\/\/|www\.)[^\s<>"']+|\b(?:[a-z0-9-]{1,63}\.)+[a-z]{2,24}\b(?:\/[^\s<>"']*)?|\*\*\*[^*]+\*\*\*|\*\*[^*]+(?:\*[^*]+\*[^*]*)*\*\*|__(?:(?!__)[\s\S])+__|\*[^*]+(?:\*\*[^*]+\*\*[^*]*)*\*|\^[^^]+\^|~[^~]+~|_[^_]+_/gi;
     let cursor = 0;
     let match: RegExpExecArray | null;
     function raw(text: string) {
@@ -88,17 +89,18 @@ export function postRuns(source: string, mode: 'post' | 'plain' = 'post') {
         : '';
       if (marker) {
         if (
-          mode === 'plain' ||
-          (marker === '_' &&
-            (/[a-z0-9_]/i.test(input[i - 1] || '') ||
-              /[a-z0-9_]/i.test(input[i + token.length] || '')))
+          marker === '_' &&
+          (/[a-z0-9_]/i.test(input[i - 1] || '') ||
+            /[a-z0-9_]/i.test(input[i + token.length] || ''))
         ) {
           pattern.lastIndex = i + marker.length;
           continue;
         }
         raw(input.slice(cursor, i));
         const inner = token.slice(marker.length, -marker.length);
-        if (styles.length < 5) read(inner, [...styles, marker]);
+        const start = offset + i + marker.length;
+        onStyle?.({ marker, start, end: start + inner.length });
+        if (styles.length < 5) read(inner, [...styles, marker], start);
         else raw(token);
         cursor = i + token.length;
       } else {
@@ -112,6 +114,6 @@ export function postRuns(source: string, mode: 'post' | 'plain' = 'post') {
     }
     raw(input.slice(cursor));
   }
-  read(source, []);
+  read(source, [], 0);
   return result;
 }

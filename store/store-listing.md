@@ -6,8 +6,8 @@
 | --- | --- |
 | App name | ThinkerSocial |
 | Android application ID | com.thinkersocial.mobile |
-| Version | 1.6.1 |
-| Version code | 17 |
+| Version | 1.6.2 |
+| Version code | 18 |
 | Minimum Android API | 24 |
 | Target Android API | 36 |
 | Suggested category | Social |
@@ -44,4 +44,4 @@ An account and an internet connection are required for community features.
 
 ## What's new
 
-Format titles and text with bold, italic, underline, superscript, subscript and emoji. Preview your post before publishing. Messages now reconnect automatically and check for missed updates while the app is open.
+Tap Aa in Messages to format selected words or the next text you type. Use bold, italic, underline, superscript or subscript and preview your message before sending. Press Enter for a new line.

@@ -11,7 +11,13 @@ import { problemFor, useResource } from './RequestState';
 import { hasNext, useRoutePages } from './usePages';
 import { useRouteState } from './navigation';
 import { useInboxState, participant } from './LiveInbox';
-import { deliver, mergeMessages, shareText } from './chatModel';
+import {
+  deliver,
+  mergeMessages,
+  messageLimit,
+  profileUrl,
+  shareText,
+} from './chatModel';
 import { chooseMessageFile, uploadMessage, Cancelled } from './publishing';
 import type { Attachment } from './publishing';
 
@@ -448,10 +454,13 @@ export function useMessageThreads(
   const outgoing = thread.share
     ? shareText(thread.share, thread.draft)
     : thread.draft.trim();
+  const textLimit = thread.share
+    ? messageLimit - profileUrl(thread.share).length - 1
+    : messageLimit;
   const canSend =
     !!current &&
     !thread.private &&
-    (!!thread.file || !!outgoing) &&
+    (!!thread.file || (!!outgoing && outgoing.length <= messageLimit)) &&
     !thread.sending &&
     !thread.loading &&
     !picking;
@@ -516,6 +525,7 @@ export function useMessageThreads(
     current,
     thread,
     canSend,
+    textLimit,
     select: (id: string) => {
       remember(contacts.find(c => c.id === id));
       setSelected(id);
