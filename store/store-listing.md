@@ -6,8 +6,8 @@
 | --- | --- |
 | App name | ThinkerSocial |
 | Android application ID | com.thinkersocial.mobile |
-| Version | 1.6.2 |
-| Version code | 18 |
+| Version | 1.6.3 |
+| Version code | 19 |
 | Minimum Android API | 24 |
 | Target Android API | 36 |
 | Suggested category | Social |
@@ -44,4 +44,4 @@ An account and an internet connection are required for community features.
 
 ## What's new
 
-Tap Aa in Messages to format selected words or the next text you type. Use bold, italic, underline, superscript or subscript and preview your message before sending. Press Enter for a new line.
+Find recent conversations at the top of Messages. Search by name or show unread chats and online contacts. Browse the list without marking messages as read, then tap a name to open the conversation.

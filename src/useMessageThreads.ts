@@ -2,13 +2,17 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
+import { total } from './inboxAlerts';
 import { getMessageContacts, getMessages, getUserDetail } from './api';
 import type { Contact, Message } from './api';
 import { problemFor, useResource } from './RequestState';
-import { hasNext, useRoutePages } from './usePages';
+import { messageTime, orderConversations } from './conversationOrder';
+import type { InboxFilter } from './conversationOrder';
+import { hasNext, useRoutePages, uniqueRows } from './usePages';
 import { useRouteState } from './navigation';
 import { useInboxState, participant } from './LiveInbox';
 import {
@@ -40,6 +44,7 @@ type Thread = {
   readVersion?: number;
   ackVersion?: number;
 };
+const noContacts: Contact[] = [];
 const empty: Thread = { messages: [], draft: '', sending: false };
 
 export function useMessageThreads(
@@ -72,7 +77,33 @@ export function useMessageThreads(
     'contact',
     target?.id,
   );
-  const rows = contactState.data || [];
+  const [query, setQuery] = useRouteState('contactQuery', '');
+  const [filter, setFilter] = useRouteState<InboxFilter>(
+    'contactFilter',
+    'All',
+  );
+  const searching = !!query.trim() || filter !== 'All';
+  // Only ask for the unpaged directory when a filter must reach unloaded pages.
+  // Changing search text doesn't send any names or trigger a request per key.
+  const directory = useResource(
+    userId + ':' + contactState.revision,
+    async () => {
+      const result = await getMessageContacts(token, 'all');
+      if (!Array.isArray(result.contacts)) throw Error('Missing contacts');
+      return uniqueRows(result.contacts, c => c.id);
+    },
+    0,
+    searching && contactState.hasMore,
+  );
+  const rows = directory.data || contactState.data || noContacts;
+  const [activity, setActivity] = useState<Record<string, number>>({});
+  const noteActivity = useCallback((id: string, time: number) => {
+    if (!time) return;
+    setActivity(prev =>
+      (prev[id] || 0) >= time ? prev : { ...prev, [id]: time },
+    );
+  }, []);
+  const [fromList, setFromList] = useRouteState('selectedInInbox', false);
   // A refresh may re-order or temporarily replace a page of contacts.
   // Retain the chosen recipient so that draft text never moves to another chat.
   const [remembered, remember] = useRouteState<Contact | undefined>(
@@ -98,33 +129,50 @@ export function useMessageThreads(
   );
   const pinned: Contact | undefined =
     fallback || (target?.fullName ? target : requested.data);
-  const contacts = (
-    pinned && !rows.some(c => c.id === pinned.id) ? [pinned, ...rows] : rows
-  ).map(c => ({
-    ...c,
-    isOnline: ready
-      ? live.online[c.id] ?? (!live.snapshot && c.isOnline)
-      : false,
-    unreadCount: live.unread ? live.unread[c.id] || 0 : c.unreadCount,
-  }));
-  const current =
-    contacts.find(c => c.id === choice) || (!choice ? contacts[0] : undefined);
+  const { online, snapshot, unread } = live;
+  const contacts = useMemo(
+    () =>
+      orderConversations(
+        pinned && !rows.some(c => c.id === pinned.id)
+          ? [pinned, ...rows]
+          : rows,
+        { online, snapshot, ready, unread },
+        activity,
+      ),
+    [pinned, rows, online, snapshot, ready, unread, activity],
+  );
+  // Only an explicit selection or a targeted profile/notification may open
+  // history. A list refresh must never acknowledge a different sender.
+  const current = choice ? contacts.find(c => c.id === choice) : undefined;
   const selected = current?.id;
   useEffect(() => {
     if (
       current &&
-      (!choice ||
-        remembered?.id !== current.id ||
-        (!remembered.fullName && current.fullName))
-    ) {
+      (!remembered?.fullName || current.id !== remembered.id) &&
+      current.fullName
+    )
       remember(current);
-      setSelected(current.id);
-    }
-  }, [current, choice, remembered, remember, setSelected]);
+  }, [current, remembered, remember]);
   const [usedShare, consumeShare] = useRouteState('usedShare', false);
-  const [threads, setThreads] = useState<Record<string, Thread>>(() =>
-    target && share && !usedShare ? { [target.id]: { ...empty, share } } : {},
+  // Keep unsent text while a profile or incoming notification temporarily
+  // covers this route. No history, files, or texts in flight go on the stack.
+  const [drafts] = useRouteState(
+    'drafts',
+    new Map<string, Pick<Thread, 'draft' | 'share'>>(),
   );
+  const [threads, setThreads] = useState<Record<string, Thread>>(() => {
+    const initial: Record<string, Thread> = {};
+    for (const [id, draft] of drafts) initial[id] = { ...empty, ...draft };
+    if (target && share && !usedShare) initial[target.id] = { ...empty, share };
+    return initial;
+  });
+  useLayoutEffect(() => {
+    drafts.clear();
+    for (const [id, t] of Object.entries(threads)) {
+      if ((t.draft || t.share) && (!t.sending || t.file) && !t.private)
+        drafts.set(id, { draft: t.draft, share: t.share });
+    }
+  }, [threads, drafts]);
   useEffect(() => {
     if (share && !usedShare) consumeShare(true);
   }, [share, usedShare, consumeShare]);
@@ -134,9 +182,9 @@ export function useMessageThreads(
   const arrivals = useRef<Message[]>([]);
   const pending = useRef(new Set<string>());
   const uploads = useRef(new Map<string, AbortController>());
-  const latest = useRef({ contactState, selected, contacts, thread });
+  const latest = useRef({ contactState, selected, thread });
   useLayoutEffect(() => {
-    latest.current = { contactState, selected, contacts, thread };
+    latest.current = { contactState, selected, thread };
   });
   const update = useCallback((id: string, change: (prev: Thread) => Thread) => {
     setThreads(prev => ({ ...prev, [id]: change(prev[id] || empty) }));
@@ -165,6 +213,10 @@ export function useMessageThreads(
             !row.sender || !row.receiver || participant(row, userId) === id,
         );
         pageRows.forEach(rememberMessage);
+        noteActivity(
+          id,
+          Math.max(0, ...pageRows.map(m => messageTime(m.timestamp))),
+        );
         update(id, prev => ({
           ...prev,
           loading: false,
@@ -199,7 +251,7 @@ export function useMessageThreads(
         }
       }
     },
-    [token, userId, update, rememberMessage],
+    [token, userId, update, rememberMessage, noteActivity],
   );
 
   const cancelHistory = useCallback(() => {
@@ -216,13 +268,15 @@ export function useMessageThreads(
     return () => livePeer(undefined);
   }, [active, selected, thread.private, livePeer]);
   useEffect(() => {
-    if (sync && active) latest.current.contactState.refresh();
-  }, [sync, active]);
+    if ((sync || live.contactRevision) && active)
+      latest.current.contactState.refresh();
+  }, [sync, active, live.contactRevision]);
   useEffect(
     () =>
       subscribe((message, id) => {
         const currentState = latest.current;
-        if (!currentState.contacts.some(c => c.id === id))
+        noteActivity(id, messageTime(message.timestamp) || Date.now());
+        if (!currentState.contactState.data?.some(c => c.id === id))
           currentState.contactState.refresh();
         if (id !== currentState.selected || currentState.thread.private) return;
         if (reading.current) arrivals.current.push(message);
@@ -232,7 +286,7 @@ export function useMessageThreads(
           readVersion: (prev.readVersion || 0) + 1,
         }));
       }),
-    [subscribe, update],
+    [subscribe, update, noteActivity],
   );
 
   const unreadCount = current?.unreadCount;
@@ -326,6 +380,10 @@ export function useMessageThreads(
             row => participant(row, userId) === selected,
           );
           items.forEach(rememberMessage);
+          noteActivity(
+            selected,
+            Math.max(0, ...items.map(m => messageTime(m.timestamp))),
+          );
           update(selected, prev => {
             // A REST send has no server id. Replace one local placeholder for each
             // matching confirmed sender copy, even for repeated identical text.
@@ -378,6 +436,7 @@ export function useMessageThreads(
     update,
     thread.private,
     ready,
+    noteActivity,
     rememberMessage,
   ]);
 
@@ -494,6 +553,9 @@ export function useMessageThreads(
             })),
         );
       } else result = await deliver(socket, token, userId, receiver, outgoing);
+      noteActivity(receiver, messageTime(result.timestamp) || Date.now());
+      const list = latest.current.contactState;
+      if (!list.data?.some(c => c.id === receiver)) list.refresh();
       update(receiver, prev => ({
         ...prev,
         sending: false,
@@ -522,11 +584,31 @@ export function useMessageThreads(
   return {
     contactState,
     contacts,
+    directory,
+    query,
+    setQuery,
+    filter,
+    setFilter,
+    hasDraft: (id: string) =>
+      !!(threads[id]?.draft.trim() || threads[id]?.file || threads[id]?.share),
+    otherUnread: unread
+      ? total(unread) - (selected ? unread[selected] || 0 : 0)
+      : contacts.reduce(
+          (n, c) => n + (c.id === selected ? 0 : c.unreadCount),
+          0,
+        ),
+    inChat: !!choice,
+    backToList: !!choice && (!target || fromList),
+    showList: () => {
+      setSelected(undefined);
+      setFromList(true);
+    },
     current,
     thread,
     canSend,
     textLimit,
     select: (id: string) => {
+      setFromList(true);
       remember(contacts.find(c => c.id === id));
       setSelected(id);
     },

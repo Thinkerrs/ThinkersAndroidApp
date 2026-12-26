@@ -303,10 +303,10 @@ export async function getMessages(token: string, userId: string, otherUserId: st
   return authenticatedRequest<{messages: Message[]; pagination?: PageInfo}>(`/api/user/messages?user1=${encodeURIComponent(userId)}&user2=${encodeURIComponent(otherUserId)}&page=${page}&limit=50`, token);
 }
 
-export type Contact = {id: string; username?: string; fullName?: string; profilePicture?: string | null; role?: string; user_role?:string; isOnline?: boolean; unreadCount?: number};
+export type Contact = {id: string; lastMessageAt?: string | null; hasHistory?: boolean; isFollower?: boolean; isFollowing?: boolean; username?: string; fullName?: string; profilePicture?: string | null; role?: string; user_role?:string; isOnline?: boolean; unreadCount?: number};
 
-export async function getMessageContacts(token: string, page = 1) {
-  return authenticatedRequest<{pagination?: PageInfo; contacts: Contact[]}>(`/api/user/message-contacts?page=${page}&limit=20`, token);
+export async function getMessageContacts(token: string, page: number | 'all' = 1) {
+  return authenticatedRequest<{pagination?: PageInfo; contacts: Contact[]}>(page === 'all' ? '/api/user/message-contacts' : `/api/user/message-contacts?page=${page}&limit=20`, token);
 }
 
 export async function sendMessage(token: string, sender: string, receiver: string, text: string) {

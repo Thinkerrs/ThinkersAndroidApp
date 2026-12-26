@@ -76,6 +76,7 @@ function useInbox({ socket, userId, token, go, screen }: Props) {
   const [count, setCount] = useState(0);
   const [readIds, setReadIds] = useState(new Set<string>());
   const [sync, setSync] = useState(0);
+  const [contactRevision, refreshContacts] = useState(0);
   const [alertsVersion, updateVersion] = useState(0);
   const [notice, setNotice] = useState<Notice>();
   const [typing, setTyping] = useState('');
@@ -129,8 +130,12 @@ function useInbox({ socket, userId, token, go, screen }: Props) {
             const sender = Object.keys(counts).find(
               id => id !== peer.current && counts[id] > (previous[id] || 0),
             );
-            if (sender) setNotice({ kind: 'messages', sender });
-            else
+            if (sender) {
+              setNotice({ kind: 'messages', sender });
+              // REST-only arrivals have no socket timestamp. Refresh metadata
+              // without opening another thread or marking it read.
+              refreshContacts(n => n + 1);
+            } else
               setNotice(current =>
                 current?.sender && !counts[current.sender]
                   ? undefined
@@ -375,6 +380,7 @@ function useInbox({ socket, userId, token, go, screen }: Props) {
     livePeer,
     rememberMessage,
     sync,
+    contactRevision,
     alertsVersion,
     confirmMessages,
     confirmAlert,

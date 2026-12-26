@@ -24,6 +24,7 @@ type Route = Target & {
   id: number;
   values: Map<string, unknown>;
   guard?: ExitGuard;
+  onBack?: () => void;
 };
 const RouteContext = createContext<Route | null>(null);
 export const RouteProvider = RouteContext.Provider;
@@ -46,6 +47,10 @@ export function useNavigation() {
       setDrawerOpen(false);
       return true;
     }
+    if (current.onBack) {
+      current.onBack();
+      return true;
+    }
     if (!canGoBack) return false;
     if (current.guard) current.guard(pop);
     else pop();
@@ -63,6 +68,15 @@ export function useNavigation() {
     contact?: Contact,
   ) {
     setDrawerOpen(false);
+    if (
+      screen === 'messages' &&
+      !userId &&
+      current.screen === screen &&
+      current.onBack
+    ) {
+      current.onBack();
+      return;
+    }
     if (
       !(screen === 'messages' && userId) &&
       current.screen === screen &&
@@ -99,6 +113,17 @@ export function useNavigation() {
   return { current, navigate, back, pop, canGoBack, drawerOpen, setDrawerOpen };
 }
 
+export function useRouteBack(handler?: () => void) {
+  const entry = useContext(RouteContext);
+  useLayoutEffect(() => {
+    if (!entry || !handler) return;
+    entry.onBack = handler;
+    return () => {
+      delete entry.onBack;
+    };
+  }, [entry, handler]);
+}
+
 export function useExitGuard(guard: ExitGuard) {
   const entry = useContext(RouteContext);
   useLayoutEffect(() => {
@@ -125,17 +150,19 @@ export function useRouteState<T>(key: string, initial: T) {
 
 export function RouteScroll({
   scrollRef,
+  offsetKey = 'offset',
   onScroll,
   onContentSizeChange,
   onLayout,
   ...props
 }: ScrollViewProps & {
+  offsetKey?: string;
   scrollRef?: React.RefObject<React.ElementRef<typeof ScrollView> | null>;
 }) {
   const entry = useContext(RouteContext);
   const ownRef = useRef<React.ElementRef<typeof ScrollView>>(null);
   const ref = scrollRef || ownRef;
-  const target = useRef(Number(entry?.values.get('offset') || 0));
+  const target = useRef(Number(entry?.values.get(offsetKey) || 0));
   const [bounds] = useState(() => makeViewport(target.current));
   const viewport = useRef(0);
   const content = useRef(0);
@@ -179,7 +206,7 @@ export function RouteScroll({
         onScroll={event => {
           if (!target.current)
             entry?.values.set(
-              'offset',
+              offsetKey,
               Math.max(0, event.nativeEvent.contentOffset.y),
             );
           if (!target.current) {

@@ -246,9 +246,17 @@ async function edit() {
   await press('Profile');
   await press('Edit profile');
 }
-async function openChat() {
+async function openInbox() {
   await start();
   await press('Messages');
+}
+async function openChat() {
+  await openInbox();
+  await press('Chat with Alex');
+}
+async function switchChat(who: string) {
+  await press('All chats');
+  await press('Chat with ' + who);
 }
 const draft = () => field('Write a message');
 const sends = () => requests('POST', '/api/user/messages');
@@ -452,12 +460,12 @@ describe('Message routing and delivery', () => {
   test('draft stays with Alex when switching to Blair and back', async () => {
     await openChat();
     await typeIn('Write a message', 'For Alex');
-    await press('Chat with Blair');
+    await switchChat('Blair');
     expect(draft().props.value).toBe('');
     await press('➤');
     expect(sends()).toHaveLength(0);
     await typeIn('Write a message', 'For Blair');
-    await press('Chat with Alex');
+    await switchChat('Alex');
     expect(draft().props.value).toBe('For Alex');
     await press('➤');
     expect(sends()[0].body).toEqual({
@@ -465,7 +473,7 @@ describe('Message routing and delivery', () => {
       receiver: 'a',
       text: 'For Alex',
     });
-    await press('Chat with Blair');
+    await switchChat('Blair');
     expect(draft().props.value).toBe('For Blair');
     expect(contents()).not.toContain('For Alex');
   });
@@ -478,7 +486,7 @@ describe('Message routing and delivery', () => {
             messages: [{ sender: 'b', receiver: 'me', text: 'From Blair' }],
           });
     await openChat();
-    await press('Chat with Blair');
+    await switchChat('Blair');
     await act(async () => {
       pending.resolve(
         response({
@@ -496,9 +504,9 @@ describe('Message routing and delivery', () => {
     await typeIn('Write a message', 'Try again');
     await press('➤');
     expect(draft().props.value).toBe('Try again');
-    await press('Chat with Blair');
+    await switchChat('Blair');
     expect(contents()).not.toContain('Retry');
-    await press('Chat with Alex');
+    await switchChat('Alex');
     routes['POST /api/user/messages'] = () => response({ status: 'success' });
     await press('Retry');
     expect(sends().map(x => x.body.receiver)).toEqual(['a', 'a']);
@@ -516,7 +524,7 @@ describe('Message routing and delivery', () => {
       submit();
     });
     expect(sends()).toHaveLength(1);
-    await press('Chat with Blair');
+    await switchChat('Blair');
     await typeIn('Write a message', 'Draft B');
     await act(async () => {
       pending.resolve(response({ status: 'success' }));
@@ -592,21 +600,21 @@ describe('Additional write and delivery safeguards', () => {
     await openChat();
     await typeIn('Write a message', 'Hello Alex');
     await press('➤');
-    await press('Chat with Blair');
+    await switchChat('Blair');
     await typeIn('Write a message', 'Hello Blair');
     await act(async () => {
       pending.resolve(response({ status: 'error', message: 'Offline' }));
     });
     expect(draft().props.value).toBe('Hello Blair');
     expect(contents()).not.toContain('Retry');
-    await press('Chat with Alex');
+    await switchChat('Alex');
     expect(draft().props.value).toBe('Hello Alex');
     routes['POST /api/user/messages'] = () => response({ status: 'success' });
     await press('Retry');
     expect(sends().map(x => x.body)).toEqual(
       [1, 2].map(() => ({ sender: 'me', receiver: 'a', text: 'Hello Alex' })),
     );
-    await press('Chat with Blair');
+    await switchChat('Blair');
     expect(draft().props.value).toBe('Hello Blair');
   });
   test('a network exception keeps the draft editable without automatic retries', async () => {
@@ -1116,7 +1124,7 @@ describe('Phase 2A navigation and request states', () => {
     routes['GET /api/user/message-contacts'] = () => {
       throw Error('offline');
     };
-    await openChat();
+    await openInbox();
     expect(contents()).not.toContain('No conversations yet');
     routes['GET /api/user/message-contacts'] = () => response({ contacts });
     await press('Retry contacts');
@@ -1908,7 +1916,7 @@ describe('Phase 2B shared identity and profile links', () => {
           },
         ],
       });
-    await openChat();
+    await openInbox();
     for (const screen of ['Messages', 'Notifications']) {
       if (screen === 'Notifications') await press(screen);
       expect(photoUris()).toContain(appConfig.mediaUrl + '/uploads/alex.jpg');
@@ -4123,16 +4131,19 @@ describe('Phase 3B list boundaries and refresh', () => {
         pagination: { hasNextPage: first },
       });
     };
-    await openChat();
+    await openInbox();
     await press('Load more contacts');
     await press('Chat with Person 21!');
     await typeIn('Write a message', 'Only for 21');
     await pull();
+    expect(draft().props.value).toBe('Only for 21');
+    await press('All chats');
     const chatLabels = tree.root
       .findAllByType(Pressable)
       .map(node => node.props.accessibilityLabel)
       .filter(label => label?.startsWith('Chat with '));
     expect(chatLabels).toEqual(users.map(user => 'Chat with ' + user.fullName));
+    await press('Chat with Person 21!');
     expect(draft().props.value).toBe('Only for 21');
     await press('➤');
     expect(sends()[0].body.receiver).toBe('user20');
@@ -4176,7 +4187,7 @@ describe('Phase 3B list boundaries and refresh', () => {
         : wait.promise;
     await openChat();
     await press('Load older messages');
-    await press('Chat with Blair');
+    await switchChat('Blair');
     await act(async () => {
       wait.resolve(response({ messages: messages.slice(0, 1) }));
     });
@@ -4979,37 +4990,336 @@ describe('Phase 4A account controls, privacy and support', () => {
   });
 });
 
-describe('Phase 4B messaging', () => {
-  function online() {
-    const handlers = new Map<string, Set<(...args: any[]) => void>>();
-    function fire(event: string, ...args: any[]) {
-      for (const handler of [...(handlers.get(event) || [])]) handler(...args);
-    }
-    const socket = {
-      connected: true,
-      connect: jest.fn(() => {
-        socket.connected = true;
-        fire('connect');
-      }),
-      disconnect: jest.fn(() => {
-        socket.connected = false;
-        fire('disconnect');
-      }),
-      on: (event: string, callback: (...args: any[]) => void) => {
-        if (!handlers.has(event)) handlers.set(event, new Set());
-        handlers.get(event)!.add(callback);
-      },
-      off: (event: string, callback: (...args: any[]) => void) =>
-        handlers.get(event)?.delete(callback),
-      emit: jest.fn((_event: string, ..._args: any[]) => {}),
-    };
-    jest
-      .mocked(connectThinkerSocket)
-      .mockReturnValueOnce(
-        socket as unknown as ReturnType<typeof connectThinkerSocket>,
-      );
-    return { socket, fire };
+function online() {
+  const handlers = new Map<string, Set<(...args: any[]) => void>>();
+  function fire(event: string, ...args: any[]) {
+    for (const handler of [...(handlers.get(event) || [])]) handler(...args);
   }
+  const socket = {
+    connected: true,
+    connect: jest.fn(() => {
+      socket.connected = true;
+      fire('connect');
+    }),
+    disconnect: jest.fn(() => {
+      socket.connected = false;
+      fire('disconnect');
+    }),
+    on: (event: string, callback: (...args: any[]) => void) => {
+      if (!handlers.has(event)) handlers.set(event, new Set());
+      handlers.get(event)!.add(callback);
+    },
+    off: (event: string, callback: (...args: any[]) => void) =>
+      handlers.get(event)?.delete(callback),
+    emit: jest.fn((_event: string, ..._args: any[]) => {}),
+  };
+  jest
+    .mocked(connectThinkerSocket)
+    .mockReturnValueOnce(
+      socket as unknown as ReturnType<typeof connectThinkerSocket>,
+    );
+  return { socket, fire };
+}
+
+describe('Phase 6C vertical inbox', () => {
+  test('a detour to the member profile keeps the draft and returns to the same thread', async () => {
+    await openChat();
+    await typeIn('Write a message', 'Unsent note');
+    await press('View profile of Alex');
+    await press('Go back');
+    expect(contents()).toContain('To Alex');
+    expect(draft().props.value).toBe('Unsent note');
+    await switchChat('Blair');
+    expect(draft().props.value).toBe('');
+    expect(sends()).toHaveLength(0);
+  });
+  test('sending to someone found beyond page one refreshes their place in the unfiltered list', async () => {
+    routes['GET /api/user/message-contacts'] = (_, path) =>
+      path.includes('?') && !sends().length
+        ? response({ contacts: [alex], pagination: { hasNextPage: true } })
+        : response({ contacts: [alex, casey] });
+    await openInbox();
+    await typeIn('Search by name', 'Casey');
+    await press('Chat with Casey');
+    await typeIn('Write a message', 'Hello');
+    await press('Send to Casey');
+    await press('All chats');
+    await press('Clear conversation search');
+    expect(chats()).toEqual(['Casey', 'Alex']);
+  });
+  const alex = {
+    ...contacts[0],
+    hasHistory: true,
+    lastMessageAt: '2025-06-20T11:30:00Z',
+    role: 'Researcher',
+  };
+  const blair = {
+    ...contacts[1],
+    lastMessageAt: '2025-06-20T11:45:00Z',
+    role: 'Socializer',
+  };
+  const casey = {
+    id: 'c',
+    fullName: 'Casey',
+    isOnline: true,
+    username: 'private-user',
+    role: 'Investor',
+  };
+  const chats = () =>
+    tree.root
+      .findAllByType(Pressable)
+      .map(n => n.props.accessibilityLabel)
+      .filter((label: string | undefined) => label?.startsWith('Chat with '))
+      .map((label: string) => label.slice(10));
+  const history = () => requests('GET', '/api/user/messages?');
+  beforeEach(() => {
+    routes['GET /api/user/message-contacts'] = () =>
+      response({ contacts: [casey, alex, blair] });
+    routes['GET /api/user/messages/unread-counts'] = () =>
+      response({ status: 'success', unreadCounts: { a: 2 } });
+    routes['PATCH /api/user/messages/read'] = () =>
+      response({ status: 'success' });
+  });
+  test('the newest conversation leads, presence and unread status do not override it, and browsing never acknowledges a thread', async () => {
+    online();
+    await openInbox();
+    expect(chats()).toEqual(['Blair', 'Alex', 'Casey']);
+    expect(contents()).toContain('Start a conversation');
+    expect(contents()).toContain('R · Researcher');
+    expect(contents()).not.toContain('private-user');
+    expect(
+      tree.root.findAllByType(ScrollView).some(n => n.props.horizontal),
+    ).toBe(false);
+    expect(history()).toHaveLength(0);
+    expect(requests('PATCH', '/api/user/messages/read')).toHaveLength(0);
+    expect(
+      tree.root
+        .findAllByType(TextInput)
+        .some(n => n.props.placeholder === 'Write a message'),
+    ).toBe(false);
+    await press('Chat with Blair');
+    expect(history()).toHaveLength(1);
+    expect(history()[0].path).toContain('user2=b');
+    expect(contents()).toContain('2 unread');
+    expect(requests('PATCH', '/api/user/messages/read')).toHaveLength(0);
+    await switchChat('Alex');
+    expect(
+      requests('PATCH', '/api/user/messages/read').map(x => x.body.sender),
+    ).toEqual(['a']);
+  });
+  test('search, unread, presence updates and clear work without revealing hidden usernames', async () => {
+    const { fire } = online();
+    await openInbox();
+    await press('Unread conversations');
+    expect(chats()).toEqual(['Alex']);
+    await typeIn('Search by name', '  aLeX ');
+    expect(chats()).toEqual(['Alex']);
+    await typeIn('Search by name', 'private-user');
+    expect(contents()).toContain('No matching conversations');
+    await press('Show all contacts');
+    expect(chats()).toHaveLength(3);
+    await press('Online conversations');
+    expect(chats()).toEqual(['Casey']);
+    await act(async () => fire('onlineUsers', [{ id: 'b' }]));
+    expect(chats()).toEqual(['Blair']);
+    await act(async () =>
+      fire('presenceChanged', { userId: 'b', isOnline: false }),
+    );
+    expect(contents()).toContain('No contacts online');
+    expect(history()).toHaveLength(0);
+  });
+  test('unread empty and offline states do not show unrelated people', async () => {
+    routes['GET /api/user/messages/unread-counts'] = () =>
+      response({ status: 'success', unreadCounts: {} });
+    await openInbox();
+    await press('Unread conversations');
+    expect(chats()).toEqual([]);
+    expect(contents()).toContain('No unread messages');
+    await press('Online conversations');
+    expect(contents()).toContain('Waiting for connection');
+    await press('Show all contacts');
+    expect(chats()).toHaveLength(3);
+  });
+  test('a name search finds users outside page one with one directory request, restores the query after Back and keeps drafts private', async () => {
+    routes['GET /api/user/message-contacts'] = (_, path) =>
+      path.includes('?')
+        ? response({ contacts: [alex], pagination: { hasNextPage: true } })
+        : response({ contacts: [alex, blair, blair, casey] });
+    await openInbox();
+    expect(chats()).toEqual(['Alex']);
+    await typeIn('Search by name', 'B');
+    await typeIn('Search by name', 'Bla');
+    expect(chats()).toEqual(['Blair']);
+    expect(
+      requests('GET', '/api/user/message-contacts').map(r => r.path),
+    ).toEqual([
+      '/api/user/message-contacts?page=1&limit=20',
+      '/api/user/message-contacts',
+    ]);
+    await press('Chat with Blair');
+    await typeIn('Write a message', 'Personal thought');
+    await press('Go back');
+    expect(chats()).toEqual(['Blair']);
+    expect(field('Search by name').props.value).toBe('Bla');
+    expect(contents()).toContain('Draft');
+    expect(contents()).not.toContain('Personal thought');
+    await press('Chat with Blair');
+    expect(draft().props.value).toBe('Personal thought');
+    await press('All chats');
+    await press('Clear conversation search');
+    expect(chats()).toEqual(['Alex']);
+  });
+  test('contact search failures offer retry without claiming no matches', async () => {
+    let fail = true;
+    routes['GET /api/user/message-contacts'] = (_, path) =>
+      path.includes('?')
+        ? response({ contacts: [alex], pagination: { hasNextPage: true } })
+        : fail
+        ? response({}, 503)
+        : response({ contacts: [alex, casey] });
+    await openInbox();
+    await typeIn('Search by name', 'Casey');
+    expect(contents()).not.toContain('No matching conversations');
+    fail = false;
+    await press('Retry contact search');
+    expect(chats()).toEqual(['Casey']);
+  });
+  test('overlapping contact pages combine before sorting by date and retain unique recipients', async () => {
+    routes['GET /api/user/message-contacts'] = (_, path) =>
+      path.includes('page=1')
+        ? response({
+            contacts: [alex, casey],
+            pagination: { hasNextPage: true },
+          })
+        : response({
+            contacts: [blair, alex],
+            pagination: { hasNextPage: false },
+          });
+    await openInbox();
+    await press('Load more contacts');
+    expect(chats()).toEqual(['Blair', 'Alex', 'Casey']);
+    expect(history()).toHaveLength(0);
+  });
+  test('live files and messages promote their senders once and resist delayed older events', async () => {
+    const { fire } = online();
+    await openInbox();
+    const incoming = {
+      sender: 'c',
+      receiver: 'me',
+      fileUrl: '/files/test.png',
+      _id: 'f1',
+      timestamp: '2025-06-21T10:00:00Z',
+    };
+    await act(async () => {
+      fire('newFile', incoming);
+      fire('newFile', incoming);
+    });
+    expect(chats()).toEqual(['Casey', 'Blair', 'Alex']);
+    await act(async () =>
+      fire('newMessage', {
+        sender: 'a',
+        receiver: 'me',
+        _id: 'fresh',
+        text: 'Hidden text',
+        timestamp: '2025-06-21T10:15:00Z',
+      }),
+    );
+    await act(async () =>
+      fire('newMessage', {
+        sender: 'a',
+        receiver: 'me',
+        _id: 'old',
+        text: 'Late',
+        timestamp: '2025-06-19T10:15:00Z',
+      }),
+    );
+    expect(chats()).toEqual(['Alex', 'Casey', 'Blair']);
+    expect(contents()).not.toContain('Hidden text');
+    expect(contents()).not.toContain('/files/test.png');
+    expect(history()).toHaveLength(0);
+    expect(requests('PATCH', '/api/user/messages/read')).toHaveLength(0);
+  });
+  test('a new sender refreshes contact metadata without opening their history', async () => {
+    const { fire } = online();
+    await openInbox();
+    routes['GET /api/user/message-contacts'] = () =>
+      response({
+        contacts: [alex, casey, blair, { id: 'd', fullName: 'Devi' }],
+      });
+    await act(async () =>
+      fire('newMessage', {
+        sender: 'd',
+        receiver: 'me',
+        text: 'New contact',
+        _id: 'd1',
+      }),
+    );
+    expect(chats()).toEqual(['Devi', 'Blair', 'Alex', 'Casey']);
+    expect(history()).toHaveLength(0);
+  });
+  test('a missed socket event updates ordering from REST counts without a manual refresh', async () => {
+    jest.useFakeTimers();
+    try {
+      await openInbox();
+      routes['GET /api/user/message-contacts'] = () =>
+        response({
+          contacts: [
+            alex,
+            { ...casey, lastMessageAt: '2025-06-22T10:00:00Z' },
+            blair,
+          ],
+        });
+      routes['GET /api/user/messages/unread-counts'] = () =>
+        response({ status: 'success', unreadCounts: { a: 2, c: 1 } });
+      await act(async () => jest.advanceTimersByTime(5100));
+      expect(chats()).toEqual(['Casey', 'Blair', 'Alex']);
+      expect(history()).toHaveLength(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+  test('a failed send does not change recency and a successful retry moves the recipient first', async () => {
+    await openInbox();
+    await press('Chat with Casey');
+    await typeIn('Write a message', 'Hi Casey');
+    routes['POST /api/user/messages'] = () => response({}, 503);
+    await press('Send to Casey');
+    await press('All chats');
+    expect(chats()).toEqual(['Blair', 'Alex', 'Casey']);
+    routes['POST /api/user/messages'] = () => response({ status: 'success' });
+    await press('Chat with Casey');
+    await press('Retry');
+    await press('Messages');
+    expect(chats()).toEqual(['Casey', 'Blair', 'Alex']);
+  });
+  test('hardware Back returns to the inbox, closing a pending request without a receipt', async () => {
+    const subscription = jest.spyOn(BackHandler, 'addEventListener');
+    const pending = delayed();
+    routes['GET /api/user/messages'] = () => pending.promise;
+    await openChat();
+    await act(async () => {
+      const handlers = subscription.mock.calls;
+      handlers[handlers.length - 1][1]({
+        type: 'hardwareBackPress',
+        timeStamp: 0,
+      });
+    });
+    await act(async () =>
+      pending.resolve(
+        response({
+          messages: [
+            { sender: 'a', receiver: 'me', text: 'Private', isRead: false },
+          ],
+        }),
+      ),
+    );
+    expect(chats()).toEqual(['Blair', 'Alex', 'Casey']);
+    expect(requests('PATCH', '/api/user/messages/read')).toHaveLength(0);
+    expect(contents()).not.toContain('Private');
+  });
+});
+
+describe('Phase 4B messaging', () => {
   const incoming = {
     _id: 'm1',
     sender: 'a',
@@ -5351,9 +5661,9 @@ describe('Phase 4B profile destinations and activity', () => {
     await press('Send to Blair');
     expect(contents()).toContain('Shared profile');
     expect(sends()).toHaveLength(0);
-    await press('Chat with Alex');
+    await switchChat('Alex');
     expect(contents()).not.toContain('Shared profile');
-    await press('Chat with Blair');
+    await switchChat('Blair');
     await press('Remove profile');
     expect(button('Send to Blair').props.disabled).toBe(true);
   });
@@ -5474,7 +5784,7 @@ describe('Phase 4B message files', () => {
   });
   test('sends one file to the selected user and keeps the text draft', async () => {
     await openChat();
-    await press('Chat with Blair');
+    await switchChat('Blair');
     await typeIn('Write a message', 'My note');
     chooseSample('guide.pdf', 'application/pdf');
     await press('Attach file');
@@ -5896,11 +6206,11 @@ describe('Phase 6B message editor', () => {
     await press('Message formatting');
     await press('Preview');
     await press('Italic');
-    await press('Chat with Blair');
+    await switchChat('Blair');
     expect(contents()).not.toContain('Alex only');
     await typeIn('Write a message', 'For Blair');
     expect(value()).toBe('For Blair');
-    await press('Chat with Alex');
+    await switchChat('Alex');
     expect(value()).toBe('Alex only');
     expect(button('Message formatting').props.accessibilityState.expanded).toBe(
       false,
