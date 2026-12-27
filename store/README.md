@@ -1,6 +1,6 @@
-# ThinkerSocial Android • Phase 6E.2
+# ThinkerSocial Android • Phase 6E.3
 
-**Ready for phone verification. Play submission remains blocked.** Build 23 is a non-debuggable verification APK on the production backend. The signing identity is the existing local verification key. Install over the matching Phase 6E.1 build to keep app data. Actions taken after signing in affect the live service.
+**Ready for phone verification. Play submission remains blocked.** Build 24 is a non-debuggable verification APK on the production backend. The signing identity is the existing local verification key. Install over the matching Phase 6E.2 build to keep app data. Actions taken after signing in affect the live service.
 
 ## Find the evidence
 

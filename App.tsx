@@ -1,3 +1,4 @@
+import { MediaRows } from './src/MediaRows';
 import { WindowRows, useKeepRow } from './src/WindowRows';
 import { useWindowDimensions, Keyboard } from 'react-native';
 import { total as inboxTotal } from './src/inboxAlerts';
@@ -140,6 +141,7 @@ type CardPost = {
   postLabel: string;
   contentType?: string;
   media?: PostFile;
+  small?: boolean;
   profilePicture?: string | null;
   visibility?: string;
   originalOwnerId?: string;
@@ -1061,7 +1063,12 @@ function HomeScreen({
           </Text>
         </View>
       ) : null}
-      <WindowRows
+      <MediaRows
+        attachment={post => ({
+          file: post.media,
+          hint: post.contentType,
+          small: post.small,
+        })}
         rows={posts}
         rowKey={(post, index) => post.postId || String(index)}
         render={(post, index) => (
@@ -1244,6 +1251,8 @@ function toPostCard(post: RemotePost, viewer: string): CardPost {
     postLabel: postTypeLabel(post),
     contentType: post.contentType,
     media: post.metadata?.media,
+    small:
+      typeof post.videoDuration === 'number' && matchesContent(post, 'small'),
     visibility: post.visibility,
     ...activityFor(post, viewer),
     spreads: post.numSpread || 0,
@@ -2242,7 +2251,10 @@ function LiveMessagesScreen({
                   Start a conversation with {recipient}
                 </Text>
               )}
-            <WindowRows
+            <MediaRows
+              attachment={message => ({
+                file: { filename: message.fileUrl, mimetype: message.type },
+              })}
               rows={timeline.rows}
               initial={52}
               estimate={84}
@@ -3068,7 +3080,15 @@ function PostListScreen({
         </>
       )}
 
-      <WindowRows
+      <MediaRows
+        attachment={post => ({
+          file: post.metadata?.media,
+          hint: post.contentType,
+          small:
+            kind === 'small' ||
+            (typeof post.videoDuration === 'number' &&
+              matchesContent(post, 'small')),
+        })}
         rows={posts}
         rowKey={(post, index) => post._id || post.post_id || String(index)}
         render={(post, index) => (
@@ -3341,7 +3361,11 @@ function TagsScreen({
       {tags?.length === 0 && (
         <Text style={styles.emptyTitle}>No {direction} tags</Text>
       )}
-      <WindowRows
+      <MediaRows
+        attachment={tag => ({
+          file: tag.post.metadata?.media,
+          hint: tag.post.contentType,
+        })}
         rows={tags || []}
         rowKey={tag => tag._id}
         render={tag => (

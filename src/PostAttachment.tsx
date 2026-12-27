@@ -1,4 +1,4 @@
-import { usePlayerViewport, useKeepRow } from './WindowRows';
+import { Viewport, usePlayerViewport, useKeepRow } from './WindowRows';
 import { metric } from './diagnostics';
 import React, { useRef, useState } from 'react';
 import {
@@ -11,45 +11,19 @@ import {
   Text,
   View,
 } from 'react-native';
-import { ImageViewer } from './ImageViewer';
+import { PhotoPane, ViewerShell, useMediaSwipe } from './ImageViewer';
 import Video, { VideoRef } from 'react-native-video';
-import type { RemotePost } from './api';
+import {
+  fileKind,
+  PostFile,
+  useRowMedia,
+  MediaViewer as Viewer,
+} from './MediaRows';
 import { localPath, useMediaAccess } from './mediaAccess';
 import { colors } from './theme';
 
-export type PostFile = NonNullable<
-  NonNullable<RemotePost['metadata']>['media']
->;
-export function fileKind(file: PostFile, hint?: string) {
-  const ext =
-    (file.filename || '').split('?')[0].split('.').pop()?.toLowerCase() || '';
-  const mime = file.mimetype?.toLowerCase().split(';')[0] || '';
-  // Legacy rows sometimes label every non-video attachment "picture".
-  if (
-    ['pdf', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx', 'csv', 'txt'].includes(
-      ext,
-    ) ||
-    mime === 'application/pdf' ||
-    /spreadsheet|officedocument|msword|ms-excel/.test(mime)
-  )
-    return 'document';
-  if (['mp3', 'wav', 'm4a'].includes(ext) || mime.startsWith('audio/'))
-    return 'audio';
-  if (
-    ['mp4', 'mov', 'webm', 'avi', 'mkv'].includes(ext) ||
-    mime.startsWith('video/')
-  )
-    return 'video';
-  if (ext === 'ogg') return 'audio';
-  if (
-    ['jpg', 'jpeg', 'png', 'webp', 'avif', 'gif', 'bmp'].includes(ext) ||
-    mime.startsWith('image/')
-  )
-    return 'picture';
-  if (hint === 'audio' || hint === 'video' || hint === 'small')
-    return hint === 'audio' ? 'audio' : 'video';
-  return 'document';
-}
+export { fileKind };
+export type { PostFile };
 type Access = ReturnType<typeof useMediaAccess>;
 function Problem({ access }: { access: Access }) {
   return (
@@ -73,64 +47,36 @@ function Problem({ access }: { access: Access }) {
     </View>
   );
 }
-function Picture({ access }: { access: Access }) {
-  const [open, setOpen] = useState(false);
-  useKeepRow(open);
-  const ready = !!access.uri;
-  return (
-    <>
-      {ready ? (
-        <Pressable
-          onPress={() => setOpen(true)}
-          accessibilityRole="button"
-          accessibilityLabel="Open shared Thinkers photo"
-        >
-          <Image
-            source={{ uri: access.uri }}
-            onError={() => {
-              metric('media');
-              access.failed();
-            }}
-            style={s.image}
-            resizeMode="cover"
-            accessibilityLabel="Shared Thinkers photo"
-          />
-        </Pressable>
-      ) : (
-        !open && <Problem access={access} />
-      )}
-      {open && (
-        <ImageViewer
-          uri={access.uri}
-          onClose={() => setOpen(false)}
-          onError={() => {
-            metric('media');
-            access.failed();
-          }}
-          fallback={<Problem access={access} />}
-        />
-      )}
-    </>
-  );
-}
-
-function Player({ access, audio }: { access: Access; audio: boolean }) {
+type Position = React.MutableRefObject<number>;
+function Player({
+  access,
+  audio,
+  position,
+  fullscreen = false,
+  suspended = false,
+}: {
+  access: Access;
+  audio: boolean;
+  position: Position;
+  fullscreen?: boolean;
+  suspended?: boolean;
+}) {
   const player = useRef<VideoRef>(null);
-  const position = useRef(0);
   const playing = useRef(false);
   const { holder, check, visible } = usePlayerViewport();
+  const mounted = visible && !suspended;
   React.useLayoutEffect(() => {
-    if (!visible) playing.current = false;
-  }, [visible]);
+    if (!mounted) playing.current = false;
+  }, [mounted]);
   if (!access.uri) return <Problem access={access} />;
   return (
     <View
       ref={holder}
       collapsable={false}
       onLayout={check}
-      style={audio ? s.audio : s.video}
+      style={fullscreen ? s.fullPlayer : audio ? s.audio : s.video}
     >
-      {visible && (
+      {mounted && (
         <Video
           ref={player}
           key={access.uri}
@@ -165,6 +111,105 @@ function Player({ access, audio }: { access: Access; audio: boolean }) {
   );
 }
 
+const titles = {
+  picture: 'Photo',
+  video: 'Video',
+  audio: 'Audio',
+  small: 'Smalls',
+};
+
+function MediaPane({
+  viewer,
+  access,
+  position,
+}: {
+  viewer: Viewer;
+  access: Access;
+  position: Position;
+}) {
+  const {
+    item: { kind },
+    browse,
+  } = viewer;
+  const vertical = kind === 'small';
+  const swipe = useMediaSwipe(browse, vertical);
+  const height = useRef(0);
+  if (kind === 'picture')
+    return (
+      <PhotoPane
+        uri={access.uri}
+        browse={browse}
+        onError={() => {
+          metric('media');
+          access.failed();
+        }}
+        fallback={<Problem access={access} />}
+      />
+    );
+  return (
+    <View
+      style={s.playback}
+      testID="playback-gestures"
+      onLayout={event => {
+        height.current = event.nativeEvent.layout.height;
+      }}
+      onTouchStart={event => {
+        // Leave the native transport controls and seek bar to the player.
+        swipe.start(
+          event,
+          !height.current ||
+            (event.nativeEvent.touches[0]?.locationY ??
+              event.nativeEvent.locationY) <
+              height.current - 86,
+        );
+      }}
+      onTouchEnd={swipe.finish}
+      onTouchCancel={swipe.cancel}
+    >
+      <Viewport.Provider value={null}>
+        <Player
+          fullscreen
+          audio={kind === 'audio'}
+          access={access}
+          position={position}
+        />
+      </Viewport.Provider>
+      {/* The native Android player consumes gestures. Keep the center play
+          controls and bottom seek bar uncovered, with swipe zones above and below. */}
+      {browse && !!access.uri && (
+        <>
+          <View
+            collapsable={false}
+            accessible={false}
+            pointerEvents="box-only"
+            style={s.upperSwipe}
+            onStartShouldSetResponder={() => true}
+          />
+          <View
+            collapsable={false}
+            accessible={false}
+            pointerEvents="box-only"
+            style={s.lowerSwipe}
+            onStartShouldSetResponder={() => true}
+          />
+        </>
+      )}
+      {browse && (
+        <Text style={s.hint}>
+          {vertical
+            ? 'Swipe up or down to browse'
+            : 'Swipe left or right to browse'}
+        </Text>
+      )}
+    </View>
+  );
+}
+
+function AdjacentMedia({ token, viewer }: { token: string; viewer: Viewer }) {
+  const access = useMediaAccess(token, viewer.item.path);
+  const position = useRef(0);
+  return <MediaPane access={access} viewer={viewer} position={position} />;
+}
 function DocumentLink({ access, file }: { access: Access; file: PostFile }) {
   const label =
     file.originalname?.split(/[\\/]/).pop()?.split('?')[0] || 'document';
@@ -198,9 +243,81 @@ type Props = { token: string; file: PostFile; hint?: string };
 function AuthorizedFile({ token, file, hint }: Props) {
   const access = useMediaAccess(token, file.filename!);
   const kind = fileKind(file, hint);
+  const row = useRowMedia();
+  const position = useRef(0);
+  const [single, setSingle] = useState(false);
+  const viewer: Viewer | undefined =
+    row?.viewer ??
+    (single && kind !== 'document'
+      ? {
+          item: { id: 'single', path: file.filename!, kind },
+          original: true,
+          close: () => setSingle(false),
+        }
+      : undefined);
+  useKeepRow(!!viewer);
   if (kind === 'document') return <DocumentLink access={access} file={file} />;
-  if (kind === 'picture') return <Picture access={access} />;
-  return <Player audio={kind === 'audio'} access={access} />;
+  const open = row?.open ?? (() => setSingle(true));
+  return (
+    <>
+      {kind === 'picture' && !access.uri ? (
+        !viewer && <Problem access={access} />
+      ) : kind === 'picture' ? (
+        <Pressable
+          onPress={open}
+          accessibilityRole="button"
+          accessibilityLabel="Open shared Thinkers photo"
+        >
+          <Image
+            source={{ uri: access.uri }}
+            onError={() => {
+              metric('media');
+              access.failed();
+            }}
+            style={s.image}
+            resizeMode="cover"
+            accessibilityLabel="Shared Thinkers photo"
+          />
+        </Pressable>
+      ) : (
+        <>
+          <Player
+            access={access}
+            audio={kind === 'audio'}
+            suspended={row?.suspended || !!viewer}
+            position={position}
+          />
+          {row && !!access.uri && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                kind === 'audio'
+                  ? 'Open audio full screen'
+                  : 'Open video full screen'
+              }
+              style={s.expand}
+              onPress={open}
+            >
+              <Text style={s.link}>Full screen</Text>
+            </Pressable>
+          )}
+        </>
+      )}
+      {viewer && (
+        <ViewerShell
+          title={titles[viewer.item.kind]}
+          onClose={viewer.close}
+          browse={viewer.browse}
+        >
+          {viewer.original ? (
+            <MediaPane viewer={viewer} access={access} position={position} />
+          ) : (
+            <AdjacentMedia key={viewer.item.id} viewer={viewer} token={token} />
+          )}
+        </ViewerShell>
+      )}
+    </>
+  );
 }
 export function PostAttachment(props: Props) {
   const path = props.file.filename;
@@ -210,6 +327,31 @@ export function PostAttachment(props: Props) {
 }
 
 const s = StyleSheet.create({
+  expand: {
+    minHeight: 44,
+    paddingHorizontal: 10,
+    justifyContent: 'center',
+    alignSelf: 'flex-end',
+  },
+  upperSwipe: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: 0,
+    bottom: '50%',
+    marginBottom: 62,
+  },
+  lowerSwipe: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: '50%',
+    marginTop: 20,
+    bottom: 135,
+  },
+  fullPlayer: { flex: 1, width: '100%', backgroundColor: '#05080E' },
+  playback: { flex: 1, justifyContent: 'center', alignItems: 'center' },
+  hint: { color: '#C9D3E6', fontSize: 13, textAlign: 'center', padding: 16 },
   image: {
     width: '100%',
     height: 220,

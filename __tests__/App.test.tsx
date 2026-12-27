@@ -268,6 +268,314 @@ const draft = () => field('Write a message');
 const sends = () => requests('POST', '/api/user/messages');
 const saves = () => requests('PATCH', '/api/profile');
 
+describe('Phase 6E.3 full-screen navigation', () => {
+  const photo = 'Open shared Thinkers photo';
+  const prev = 'Previous media',
+    next = 'Next media';
+  const card = (id: string, filename: string, contentType = 'picture') => ({
+    ...post,
+    _id: id,
+    content: 'Media ' + id,
+    contentType,
+    metadata: { media: { filename } },
+  });
+  const first = card('a', 'one.jpg');
+  const last = card('z', 'two.png');
+  const show = (...posts: unknown[]) => {
+    routes['GET /api/post'] = () => response({ posts });
+  };
+  const picture = () =>
+    tree.root
+      .findAllByType(Image)
+      .find(n => n.props.accessibilityLabel === 'Enlarged photo');
+  const players = () =>
+    tree.root.findAll(n => !!n.props.controls && !!n.props.onProgress);
+  const controls = (label: string) =>
+    tree.root
+      .findAllByType(Pressable)
+      .filter(n => n.props.accessibilityLabel === label);
+  function checkPhoto(path: string) {
+    expect(picture()?.props.source.uri).toBe(
+      appConfig.mediaUrl + '/uploads/' + path,
+    );
+  }
+  async function swipe(
+    from: number[],
+    to: number[],
+    playback = false,
+    cancel = false,
+  ) {
+    const area = tree.root.findByProps({
+      testID: playback ? 'playback-gestures' : 'photo-gestures',
+    });
+    const point = ([locationX, locationY]: number[]) => ({
+      locationX,
+      locationY,
+    });
+    const origin = point(from),
+      end = point(to);
+    await act(async () => {
+      area.props.onTouchStart({
+        nativeEvent: {
+          timestamp: 100,
+          touches: [origin],
+          locationY: origin.locationY,
+        },
+      });
+      if (!playback)
+        area.props.onTouchMove({
+          nativeEvent: { timestamp: 120, touches: [end] },
+        });
+      if (cancel) area.props.onTouchCancel();
+      area.props.onTouchEnd({
+        nativeEvent: { timestamp: 160, touches: [], changedTouches: [end] },
+      });
+    });
+  }
+  test('starts at the tapped item, skips text, external URLs and documents, and stops at both boundaries', async () => {
+    show(
+      first,
+      { _id: 'text', content: 'Words' },
+      card('file', 'brief.pdf'),
+      card('external', 'https://example.org/logo.jpg'),
+      last,
+    );
+    await start();
+    const before = calls.length;
+    await act(async () => {
+      controls(photo)[1].props.onPress();
+    });
+    expect(contents()).toContain('2 of 2');
+    checkPhoto('two.png');
+    expect(button(next).props.disabled).toBe(true);
+    await swipe([250, 200], [30, 200]);
+    checkPhoto('two.png');
+    await press(prev);
+    expect(button(prev).props.disabled).toBe(true);
+    checkPhoto('one.jpg');
+    await press(next);
+    await press('Close image viewer');
+    expect(picture()).toBeUndefined();
+    expect(calls).toHaveLength(before);
+  });
+  test('a single attachment has no navigation or extra data requests', async () => {
+    show(first);
+    await start();
+    await press(photo);
+    expect(controls(next)).toHaveLength(0);
+    expect(controls(prev)).toHaveLength(0);
+    await swipe([260, 200], [60, 200]);
+    checkPhoto('one.jpg');
+    expect(requests('GET', '/api/post')).toHaveLength(1);
+  });
+  test('horizontal swipes browse at fit, never while panning, after cancellation or during a pinch', async () => {
+    show(first, last);
+    await start();
+    await press(photo);
+    await press('Zoom in');
+    await swipe([250, 250], [50, 250]);
+    checkPhoto('one.jpg');
+    expect(contents()).toContain('150%');
+    await press('Reset');
+    await swipe([240, 250], [50, 250], false, true);
+    await swipe([240, 250], [60, 50]);
+    await swipe([245, 220], [215, 225]);
+    checkPhoto('one.jpg');
+    const surface = tree.root.findByProps({ testID: 'photo-gestures' }).props;
+    const a = { locationX: 280, locationY: 120 },
+      b = { locationX: 25, locationY: 120 };
+    await act(async () => {
+      surface.onTouchStart({ nativeEvent: { touches: [a] } });
+      surface.onTouchStart({ nativeEvent: { touches: [a, b] } });
+      surface.onTouchEnd({
+        nativeEvent: { touches: [b], changedTouches: [a] },
+      });
+      surface.onTouchEnd({ nativeEvent: { touches: [], changedTouches: [b] } });
+    });
+    checkPhoto('one.jpg');
+    await swipe([260, 235], [40, 230]);
+    checkPhoto('two.png');
+    await swipe([40, 230], [260, 235]);
+    checkPhoto('one.jpg');
+  });
+  test('repeated files remain distinct posts and changing by button resets zoom', async () => {
+    show(first, card('b', 'one.jpg'), last);
+    await start();
+    await press(photo);
+    await press('Zoom in');
+    await press(next);
+    expect(contents()).toContain('2 of 3');
+    expect(contents()).toContain('100%');
+    await press(next);
+    checkPhoto('two.png');
+    await press('Zoom in');
+    await press(prev);
+    expect(contents()).toContain('100%');
+  });
+  test('only the active player mounts, audio and video change by swipe, and Android Back leaves inline players paused', async () => {
+    show(
+      first,
+      card('film', 'film.mp4', 'video'),
+      card('sound', 'sound.mp3', 'audio'),
+      last,
+    );
+    await start();
+    expect(players()).toHaveLength(2);
+    await act(async () =>
+      players()[0].props.onPlaybackStateChanged({ isPlaying: true }),
+    );
+    await press('Open video full screen');
+    expect(contents()).toContain('2 of 4');
+    expect(players()).toHaveLength(1);
+    expect(players()[0].props.source.uri).toContain('film.mp4');
+    await swipe([270, 100], [60, 100], true);
+    expect(players()).toHaveLength(1);
+    expect(players()[0].props.source.uri).toContain('sound.mp3');
+    await press(next);
+    expect(players()).toHaveLength(0);
+    checkPhoto('two.png');
+    await press(prev);
+    await act(async () => {
+      tree.root
+        .findAllByType(Modal)
+        .find(n => n.props.visible && contents(n).includes('3 of 4'))!
+        .props.onRequestClose();
+    });
+    expect(players()).toHaveLength(2);
+    expect(players().every(p => p.props.paused)).toBe(true);
+    expect(controls(next)).toHaveLength(0);
+  });
+  test('audio opens full screen without autoplay and a scrub cannot change tracks', async () => {
+    show(card('song', 'talk.mp3', 'audio'), last);
+    await start();
+    await press('Open audio full screen');
+    expect(players()[0].props.paused).toBe(true);
+    const frame = tree.root.findByProps({ testID: 'playback-gestures' });
+    await act(async () =>
+      frame.props.onLayout({ nativeEvent: { layout: { height: 500 } } }),
+    );
+    await swipe([240, 470], [40, 470], true);
+    expect(players()[0].props.source.uri).toContain('talk.mp3');
+    await press('Close media viewer');
+    expect(controls(prev)).toHaveLength(0);
+  });
+  test('Smalls swipe vertically and skip full-length videos in the Smalls tab', async () => {
+    await start();
+    show(
+      { ...card('clip1', 'short.mp4', 'video'), videoDuration: 35 },
+      { ...card('movie', 'long.mp4', 'video'), videoDuration: 190 },
+      card('clip2', 'second.mp4', 'small'),
+    );
+    await press('Open menu');
+    await press('▶Thinkers Video');
+    await press('Smalls');
+    await press('Open video full screen');
+    expect(contents()).toContain('1 of 2');
+    await swipe([250, 210], [30, 210], true);
+    expect(contents()).toContain('1 of 2');
+    await swipe([120, 300], [125, 110], true);
+    expect(players()[0].props.source.uri).toContain('second.mp4');
+    await swipe([120, 110], [125, 300], true);
+    expect(players()[0].props.source.uri).toContain('short.mp4');
+  });
+  test('a denied adjacent photo cannot block returning to the original or leak a protected URL', async () => {
+    show(first, card('locked', 'private.jpg?mediaToken=old'), last);
+    routes['POST /api/media/authorize'] = () => response({}, 403);
+    await start();
+    await press(photo);
+    await press(next);
+    await act(async () => {
+      picture()!.props.onError();
+    });
+    expect(picture()).toBeUndefined();
+    expect(contents()).not.toMatch(/private.jpg|mediaToken/);
+    expect(requests('POST', '/api/media/authorize').map(c => c.body)).toEqual([
+      { path: '/uploads/private.jpg' },
+    ]);
+    await press(prev);
+    checkPhoto('one.jpg');
+  });
+  test('late renewal of a skipped item never replaces the current image', async () => {
+    show(first, card('old', 'private.jpg?mediaToken=old'), last);
+    const wait = delayed();
+    routes['POST /api/media/authorize'] = () => wait.promise;
+    await start();
+    await press(photo);
+    await press(next);
+    await act(async () => {
+      picture()!.props.onError();
+    });
+    await press(next);
+    await act(async () => {
+      wait.resolve(response({ url: '/uploads/private.jpg?mediaToken=new' }));
+    });
+    checkPhoto('two.png');
+  });
+  test('a filtered Photos list browses across already loaded pages without paging behind the viewer', async () => {
+    await start();
+    routes['GET /api/post'] = (_, path) => {
+      const older = path.includes('page=2');
+      return response({
+        posts: older ? [last] : [first, card('other', 'voice.mp3', 'audio')],
+        pagination: { page: older ? 2 : 1, hasNextPage: !older },
+      });
+    };
+    await press('Open menu');
+    await press('◉Photos / Audios');
+    await press('Load more posts');
+    const reads = calls.length;
+    await press(photo);
+    await press(next);
+    checkPhoto('two.png');
+    expect(contents()).toContain('2 of 2');
+    await press('Close image viewer');
+    expect(calls).toHaveLength(reads);
+  });
+  test('chat browsing stays within the open conversation and skips document messages', async () => {
+    routes['GET /api/user/messages'] = () =>
+      response({
+        messages: ['seen.jpg', 'paper.pdf', 'attachment.jpg'].map(
+          (fileUrl, i) => ({
+            _id: String(i + 1),
+            sender: 'a',
+            receiver: 'me',
+            fileUrl,
+            timestamp: '2026-10-10T14:0' + i + ':00Z',
+          }),
+        ),
+      });
+    await openChat();
+    await press(photo);
+    await press(next);
+    expect(contents()).toContain('2 of 2');
+    checkPhoto('attachment.jpg');
+    await press('Close image viewer');
+    expect(button('All chats')).toBeDefined();
+  });
+  test('received tags never include sent tag media in the sequence', async () => {
+    routes['GET /api/post/tags/user'] = () =>
+      response({
+        received: [
+          { _id: 'r1', post: first },
+          { _id: 'r2', post: last },
+        ],
+        sent: [{ _id: 's', post: card('sent', 'sent.jpg') }],
+      });
+    await start();
+    await press('Profile');
+    await press('◌Tags0');
+    await press(photo);
+    await press(next);
+    checkPhoto('two.png');
+    expect(button(next).props.disabled).toBe(true);
+    await press('Close image viewer');
+    await press('Sent');
+    await press(photo);
+    checkPhoto('sent.jpg');
+    expect(controls(prev)).toHaveLength(0);
+  });
+});
+
 describe('Phase 6E.2 profile photos', () => {
   const original = '/uploads/profile-images/self.png';
   const full = () =>
