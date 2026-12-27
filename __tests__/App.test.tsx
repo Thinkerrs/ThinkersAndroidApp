@@ -7,6 +7,7 @@ import * as Keychain from 'react-native-keychain';
 import {
   Linking,
   Image,
+  Modal,
   AppState,
   Keyboard,
   BackHandler,
@@ -266,6 +267,181 @@ async function switchChat(who: string) {
 const draft = () => field('Write a message');
 const sends = () => requests('POST', '/api/user/messages');
 const saves = () => requests('PATCH', '/api/profile');
+
+describe('Phase 6E.1 photo viewer', () => {
+  const pt = (locationX: number, locationY = 250) => ({ locationX, locationY });
+  type Finger = ReturnType<typeof pt>;
+  const surface = () => tree.root.findByProps({ testID: 'photo-gestures' });
+  const transform = () =>
+    surface()
+      .findAllByType(View)
+      .find(v => v.props.pointerEvents === 'none')!.props.style[1].transform;
+  const scale = () => transform()[2].scale;
+  function touch(
+    kind: string,
+    time: number,
+    touches: Finger[],
+    changed = touches,
+  ) {
+    surface().props['onTouch' + kind]({
+      nativeEvent: { timestamp: time, touches, changedTouches: changed },
+    });
+  }
+  function tap(x: number, time: number) {
+    touch('Start', time, [pt(x)]);
+    touch('End', time + 40, [], [pt(x)]);
+  }
+  function layout(width = 300, height = 500) {
+    surface().props.onLayout({ nativeEvent: { layout: { width, height } } });
+  }
+  async function photo() {
+    routes['GET /api/post'] = () => response({ posts: [post] });
+    await start();
+    await press('Open shared Thinkers photo');
+    await act(async () => {
+      layout();
+      const image = tree.root
+        .findAllByType(Image)
+        .find(node => node.props.accessibilityLabel === 'Enlarged photo')!;
+      image.props.onLoad({
+        nativeEvent: { source: { width: 600, height: 400 } },
+      });
+    });
+  }
+  test('single tap leaves the viewer open, two taps focus the touched point and a second pair resets', async () => {
+    await photo();
+    await act(async () => tap(80, 0));
+    expect(scale()).toBe(1);
+    await act(async () => tap(80, 170));
+    expect(transform()).toEqual([
+      { translateX: 105 },
+      { translateY: 0 },
+      { scale: 2.5 },
+    ]);
+    await act(async () => {
+      tap(255, 500);
+      tap(255, 650);
+    });
+    expect(scale()).toBe(1);
+    expect(transform()[0].translateX).toBe(0);
+  });
+  test('slow or far apart taps, cancelled touches and drags cannot trigger double tap', async () => {
+    await photo();
+    await act(async () => {
+      tap(80, 5);
+      tap(80, 600);
+      tap(210, 720);
+      touch('Start', 770, [pt(210)]);
+      surface().props.onTouchCancel();
+      tap(210, 875);
+      touch('Start', 965, [pt(210)]);
+      touch('Move', 990, [pt(150)]);
+      touch('End', 1010, [], [pt(210)]);
+      tap(210, 1100);
+    });
+    expect(scale()).toBe(1);
+  });
+  test('pinching uses the midpoint and two-dimensional distance regardless of finger order', async () => {
+    await photo();
+    await act(async () => {
+      touch('Start', 10, [pt(100, 200), pt(100, 300)]);
+      touch('Move', 50, [pt(120, 350), pt(120, 150)]);
+    });
+    expect(transform()).toEqual([
+      { translateX: 70 },
+      { translateY: 0 },
+      { scale: 2 },
+    ]);
+  });
+  test('pinching clamps to 1–5x, ignores coincident fingers and resets offsets', async () => {
+    await photo();
+    await act(async () => {
+      touch('Start', 10, [pt(120), pt(120)]);
+      touch('Move', 20, [pt(120), pt(140)]);
+      touch('Move', 30, [pt(0), pt(300)]);
+    });
+    expect(scale()).toBe(5);
+    expect(button('Zoom in').props.disabled).toBe(true);
+    await act(async () => touch('Move', 40, [pt(120), pt(140)]));
+    expect(transform()).toEqual([
+      { translateX: 0 },
+      { translateY: 0 },
+      { scale: 1 },
+    ]);
+    expect(button('Zoom out').props.disabled).toBe(true);
+  });
+  test('lifting one finger after pinch rebases panning with no jump and respects image edges', async () => {
+    await photo();
+    await act(async () => {
+      touch('Start', 0, [pt(100), pt(200)]);
+      touch('Move', 10, [pt(50), pt(250)]);
+      touch('End', 20, [pt(50)], [pt(250)]);
+      touch('Move', 30, [pt(70, 310)]);
+    });
+    expect(transform()).toEqual([
+      { translateX: 20 },
+      { translateY: 0 },
+      { scale: 2 },
+    ]);
+    await act(async () => touch('Move', 40, [pt(299, 400)]));
+    expect(transform()[0].translateX).toBe(150);
+    await press('Reset');
+    expect(scale()).toBe(1);
+  });
+  test('the toolbar works after a pinch and a viewport change refits the image', async () => {
+    await photo();
+    await act(async () => {
+      touch('Start', 0, [pt(120), pt(180)]);
+      touch('Move', 10, [pt(60), pt(240)]);
+      touch('End', 20, [], [pt(60), pt(240)]);
+    });
+    await press('Zoom out');
+    expect(contents()).toContain('250%');
+    await press('Zoom in');
+    expect(contents()).toContain('300%');
+    await act(async () => layout(500, 300));
+    expect(scale()).toBe(1);
+  });
+  test('Android Back and the close button both discard zoom on reopen', async () => {
+    await photo();
+    await press('Zoom in');
+    await act(async () => tree.root.findByType(Modal).props.onRequestClose());
+    expect(tree.root.findAllByProps({ testID: 'photo-gestures' })).toHaveLength(
+      0,
+    );
+    await press('Open shared Thinkers photo');
+    expect(scale()).toBe(1);
+    await press('Zoom in');
+    await press('Close image viewer');
+    await press('Open shared Thinkers photo');
+    expect(scale()).toBe(1);
+  });
+  test('a photo in a message opens the same viewer and preserves the unsent draft', async () => {
+    routes['GET /api/user/messages'] = () =>
+      response({
+        messages: [
+          {
+            _id: 'pic',
+            sender: 'a',
+            receiver: 'me',
+            type: 'image/png',
+            fileUrl: '/uploads/photo.png',
+          },
+        ],
+      });
+    await openChat();
+    await typeIn('Write a message', 'Keep my draft');
+    await press('Open shared Thinkers photo');
+    await act(async () => {
+      layout();
+      tap(100, 0);
+      tap(100, 170);
+    });
+    expect(scale()).toBe(2.5);
+    await press('Close image viewer');
+    expect(draft().props.value).toBe('Keep my draft');
+  });
+});
 
 describe('Baseline behavior', () => {
   test('Global uses ten posts per page and appends the second page', async () => {

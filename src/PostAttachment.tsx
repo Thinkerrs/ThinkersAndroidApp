@@ -6,15 +6,12 @@ import {
   Alert,
   Image,
   Linking,
-  Modal,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
-  useWindowDimensions,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { ImageViewer } from './ImageViewer';
 import Video, { VideoRef } from 'react-native-video';
 import type { RemotePost } from './api';
 import { localPath, useMediaAccess } from './mediaAccess';
@@ -79,12 +76,6 @@ function Problem({ access }: { access: Access }) {
 function Picture({ access }: { access: Access }) {
   const [open, setOpen] = useState(false);
   useKeepRow(open);
-  const [scale, setScale] = useState(1);
-  const { width, height } = useWindowDimensions();
-  function close() {
-    setOpen(false);
-    setScale(1);
-  }
   const ready = !!access.uri;
   return (
     <>
@@ -109,77 +100,15 @@ function Picture({ access }: { access: Access }) {
         !open && <Problem access={access} />
       )}
       {open && (
-        <Modal transparent visible animationType="fade" onRequestClose={close}>
-          <SafeAreaView style={s.viewer}>
-            <View style={s.top}>
-              <Pressable
-                style={s.control}
-                onPress={close}
-                accessibilityRole="button"
-                accessibilityLabel="Close image viewer"
-              >
-                <Text style={s.symbol}>×</Text>
-              </Pressable>
-            </View>
-            {ready ? (
-              <ScrollView
-                centerContent
-                contentContainerStyle={s.center}
-                showsVerticalScrollIndicator={false}
-              >
-                <ScrollView
-                  horizontal
-                  contentContainerStyle={s.center}
-                  showsHorizontalScrollIndicator={false}
-                >
-                  <Image
-                    source={{ uri: access.uri }}
-                    onError={() => {
-                      metric('media');
-                      access.failed();
-                    }}
-                    accessibilityLabel="Enlarged photo"
-                    resizeMode="contain"
-                    style={{
-                      width: width * scale,
-                      height: Math.max(180, height - 176) * scale,
-                    }}
-                  />
-                </ScrollView>
-              </ScrollView>
-            ) : (
-              <View style={s.center}>
-                <Problem access={access} />
-              </View>
-            )}
-            <View style={s.controls}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Zoom in"
-                style={s.control}
-                onPress={() => setScale(n => Math.min(3, n + 0.5))}
-              >
-                <Text style={s.symbol}>＋</Text>
-              </Pressable>
-              <Text style={s.white}>{Math.round(scale * 100)}%</Text>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Zoom out"
-                style={s.control}
-                onPress={() => setScale(n => Math.max(1, n - 0.5))}
-              >
-                <Text style={s.symbol}>－</Text>
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                style={s.retry}
-                onPress={() => setScale(1)}
-              >
-                <Text style={s.white}>Reset</Text>
-              </Pressable>
-            </View>
-          </SafeAreaView>
-        </Modal>
+        <ImageViewer
+          uri={access.uri}
+          onClose={() => setOpen(false)}
+          onError={() => {
+            metric('media');
+            access.failed();
+          }}
+          fallback={<Problem access={access} />}
+        />
       )}
     </>
   );
@@ -324,25 +253,4 @@ const s = StyleSheet.create({
   },
   label: { fontSize: 14, color: colors.text },
   link: { fontSize: 15, fontWeight: '700', color: colors.primaryDark },
-  viewer: { flex: 1, backgroundColor: 'rgba(0,0,0,0.96)' },
-  top: { alignItems: 'flex-end', padding: 8 },
-  center: { flexGrow: 1, justifyContent: 'center', alignItems: 'center' },
-  controls: {
-    flexDirection: 'row',
-    justifyContent: 'center',
-    alignItems: 'center',
-    gap: 10,
-    flexWrap: 'wrap',
-    padding: 12,
-  },
-  control: {
-    height: 48,
-    width: 48,
-    borderRadius: 23,
-    backgroundColor: '#27344A',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  symbol: { fontSize: 26, color: colors.surface },
-  white: { fontWeight: '700', fontSize: 16, color: colors.surface },
 });
