@@ -36,6 +36,7 @@ import {
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { PostAttachment, PostFile } from './src/PostAttachment';
+import { ProfilePhoto } from './src/ProfilePhoto';
 import { ProfileFields } from './src/ProfileFields';
 import { choosePhoto } from './src/profileAssets';
 import { CreateScreen } from './src/CreateScreen';
@@ -2595,17 +2596,18 @@ function LiveProfileScreen({
             { borderColor: colors.roles[person.role] },
           ]}
         >
-          {person.picture ? (
-            <Image
-              accessibilityLabel={person.name + ' profile photo'}
-              source={{ uri: mediaUrl(person.picture) }}
-              style={styles.profileAvatarImage}
-            />
-          ) : (
-            <Text style={styles.profileAvatarText}>
-              {roleInitial(person.role)}
-            </Text>
-          )}
+          <ProfilePhoto
+            key={userId}
+            token={token}
+            path={person.picture}
+            label={person.name + ' profile photo'}
+            style={styles.profileAvatarImage}
+            placeholder={
+              <Text style={styles.profileAvatarText}>
+                {roleInitial(person.role)}
+              </Text>
+            }
+          />
         </View>
         <Text style={styles.screenHeading}>{person.name}</Text>
         <Text
@@ -2878,14 +2880,15 @@ function EditRoleProfileScreen({
         <View
           style={[styles.profileAvatar, { borderColor: colors.roles[role] }]}
         >
-          {picture ? (
-            <Image
-              source={{ uri: mediaUrl(picture) }}
-              style={styles.profileAvatarImage}
-            />
-          ) : (
-            <Text style={styles.profileAvatarText}>{roleInitial(role)}</Text>
-          )}
+          <ProfilePhoto
+            token={token}
+            path={picture}
+            label="Your profile photo"
+            style={styles.profileAvatarImage}
+            placeholder={
+              <Text style={styles.profileAvatarText}>{roleInitial(role)}</Text>
+            }
+          />
         </View>
         <Pressable
           style={styles.secondaryButton}

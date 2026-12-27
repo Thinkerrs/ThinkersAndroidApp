@@ -1,7 +1,6 @@
 import React, { useRef } from 'react';
 import {
   Alert,
-  Image,
   Linking,
   Pressable,
   StyleSheet,
@@ -11,7 +10,7 @@ import {
 } from 'react-native';
 import { colors } from './theme';
 import { mediaUrl } from './config';
-import { useMediaAccess } from './mediaAccess';
+import { ProfilePhoto } from './ProfilePhoto';
 import {
   caption,
   entryFor,
@@ -61,23 +60,6 @@ function openUrl(url: string) {
     Alert.alert('Unable to open', 'No application could open this link.'),
   );
 }
-function ProfileLogo({ token, path }: { token: string; path: string }) {
-  const access = useMediaAccess(token, path);
-  if (!access.uri)
-    return (
-      <Text style={s.note}>
-        {access.busy ? 'Loading image…' : 'Image unavailable · Tap to retry'}
-      </Text>
-    );
-  return (
-    <Image
-      source={{ uri: access.uri }}
-      onError={access.failed}
-      resizeMode="contain"
-      style={s.logo}
-    />
-  );
-}
 function DisplayValue({
   value,
   name,
@@ -102,19 +84,32 @@ function DisplayValue({
         }
       }
       return (
-        <Pressable
-          accessibilityLabel={'Open ' + caption(name)}
-          accessibilityRole="link"
-          onPress={open}
-        >
-          {/Logo$/.test(name) ? (
-            <ProfileLogo key={relative} token={token} path={relative} />
-          ) : (
-            <Text style={s.action}>
-              Open {name === 'projection' ? 'spreadsheet' : 'PDF'} ↗
-            </Text>
+        <>
+          {/Logo$/.test(name) && (
+            <ProfilePhoto
+              logo
+              token={token}
+              path={relative}
+              label={caption(name)}
+              style={s.logo}
+            />
           )}
-        </Pressable>
+          <Pressable
+            accessibilityLabel={'Open ' + caption(name)}
+            accessibilityRole="link"
+            onPress={open}
+          >
+            <Text style={s.action}>
+              Open{' '}
+              {/Logo$/.test(name)
+                ? caption(name).toLowerCase()
+                : name === 'projection'
+                ? 'spreadsheet'
+                : 'PDF'}{' '}
+              ↗
+            </Text>
+          </Pressable>
+        </>
       );
     }
     return <Text style={s.note}>Attachment unavailable</Text>;

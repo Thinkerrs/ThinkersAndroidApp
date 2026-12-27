@@ -268,6 +268,187 @@ const draft = () => field('Write a message');
 const sends = () => requests('POST', '/api/user/messages');
 const saves = () => requests('PATCH', '/api/profile');
 
+describe('Phase 6E.2 profile photos', () => {
+  const original = '/uploads/profile-images/self.png';
+  const full = () =>
+    tree.root
+      .findAllByType(Image)
+      .find(n => n.props.accessibilityLabel === 'Enlarged photo');
+  const open = async (uri: string) => {
+    await press('Open profile photo');
+    expect(full()?.props.source).toEqual({ uri });
+    expect(full()?.props.resizeMode).toBe('contain');
+  };
+  const setProfile = (profilePicture: string, role: Role = 'Socializer') => {
+    routes['GET /api/userdetail'] = () =>
+      response({ user: { fullName: 'Tester', role, profilePicture } });
+  };
+  test.each(['Socializer', 'Researcher', 'Investor'] as Role[])(
+    'shows the full %s photo, resets zoom and handles Android Back',
+    async role => {
+      setProfile(original, role);
+      await start(role);
+      await press('Profile');
+      const before = calls.length;
+      await open(appConfig.mediaUrl + original);
+      await press('Zoom in');
+      expect(contents()).toContain('150%');
+      await press('Close image viewer');
+      await open(appConfig.mediaUrl + original);
+      expect(contents()).toContain('100%');
+      await act(async () => {
+        tree.root
+          .findAllByType(Modal)
+          .find(node => node.props.visible && contents(node).includes('Reset'))!
+          .props.onRequestClose();
+      });
+      expect(full()).toBeUndefined();
+      expect(button('Edit profile')).toBeDefined();
+      expect(calls).toHaveLength(before);
+    },
+  );
+  test('a missing photo is a noninteractive role initial', async () => {
+    setProfile('  ');
+    await start();
+    await press('Profile');
+    expect(
+      tree.root
+        .findAllByType(Pressable)
+        .some(node => node.props.accessibilityLabel === 'Open profile photo'),
+    ).toBe(false);
+    expect(contents()).toContain('S · Socializer');
+    expect(requests('POST', '/api/media/authorize')).toHaveLength(0);
+  });
+  test('visiting an author opens the correct profile first and returning to self switches photos', async () => {
+    const guest = {
+      user_id: 'alex',
+      role: 'Investor',
+      fullName: 'Alex',
+      username: 'private-alex',
+      profilePicture: 'alex.jpg',
+    };
+    routes['GET /api/post'] = () =>
+      response({ posts: [{ ...post, ...guest }] });
+    routes['GET /api/userdetail'] = (_, path) =>
+      response({
+        user: path.includes('alex')
+          ? guest
+          : {
+              fullName: 'Tester',
+              role: 'Socializer',
+              profilePicture: original,
+            },
+      });
+    routes['GET /api/follow/isFollowing'] = () =>
+      response({ isFollowing: false });
+    routes['POST /api/profile'] = body =>
+      body.user_id === 'me'
+        ? section(body.tab, overview)
+        : response({
+            status: 'success',
+            isOwner: false,
+            tab: body.tab,
+            data: guest,
+          });
+    await start();
+    await press('View profile of Alex');
+    expect(full()).toBeUndefined();
+    expect(contents()).toContain("Alex's profile");
+    await open(appConfig.mediaUrl + '/uploads/alex.jpg');
+    expect(contents()).not.toMatch(
+      /private-alex|Edit profile|Change profile image/,
+    );
+    await press('Close image viewer');
+    await press('Go back');
+    await press('Profile');
+    await open(appConfig.mediaUrl + original);
+  });
+  test('preview preserves the profile draft and uses the replacement immediately', async () => {
+    setProfile(original);
+    await edit();
+    await typeIn('About me', 'Draft biography');
+    await open(appConfig.mediaUrl + original);
+    await press('Close image viewer');
+    expect(field('Draft biography')).toBeDefined();
+    expect(launchImageLibrary).not.toHaveBeenCalled();
+    const updated = '/uploads/profile-images/replaced.jpg?mediaToken=sample';
+    routes['POST /api/upload-profile-pic'] = () =>
+      response({ status: 'success', profilePicture: updated });
+    jest
+      .mocked(launchImageLibrary)
+      .mockResolvedValueOnce({
+        assets: [{ uri: 'file:///updated.jpg', type: 'image/jpeg' }],
+      });
+    await press('Change profile image');
+    await open(appConfig.mediaUrl + updated);
+    expect(photoUris()).not.toContain(appConfig.mediaUrl + original);
+    expect(saves()).toHaveLength(0);
+  });
+  test('retries a failed photo through existing authorization without sharing old tokens', async () => {
+    setProfile(original + '?mediaToken=old');
+    routes['POST /api/media/authorize'] = () =>
+      response({ message: 'Denied' }, 403);
+    await start();
+    await press('Profile');
+    await open(appConfig.mediaUrl + original + '?mediaToken=old');
+    await act(async () => {
+      full()!.props.onError();
+    });
+    expect(contents()).toContain('Image unavailable');
+    expect(contents()).not.toMatch(/uploads|mediaToken/);
+    expect(full()).toBeUndefined();
+    expect(requests('POST', '/api/media/authorize').map(c => c.body)).toEqual([
+      { path: original },
+    ]);
+    const renewed = original + '?mediaToken=new';
+    routes['POST /api/media/authorize'] = () => response({ url: renewed });
+    await press('Try again');
+    expect(full()?.props.source.uri).toBe(appConfig.mediaUrl + renewed);
+    await press('Close image viewer');
+    await open(appConfig.mediaUrl + renewed);
+  });
+  test('a failed thumbnail can be retried before opening', async () => {
+    setProfile(original);
+    routes['POST /api/media/authorize'] = () => response({}, 404);
+    await start();
+    await press('Profile');
+    await act(async () => {
+      tree.root
+        .findAllByType(Image)
+        .find(n => n.props.accessibilityLabel === 'Tester profile photo')!
+        .props.onError();
+    });
+    expect(full()).toBeUndefined();
+    routes['POST /api/media/authorize'] = () =>
+      response({ url: original + '?mediaToken=renewed' });
+    await press('Retry image');
+    await open(appConfig.mediaUrl + original + '?mediaToken=renewed');
+  });
+  test('an authorized company logo opens in the viewer in both view and edit modes', async () => {
+    const path = '/uploads/profile-assets/company.png';
+    setProfile(original, 'Investor');
+    routes['POST /api/profile'] = body =>
+      section(
+        body.tab,
+        body.tab === 'overview'
+          ? overview
+          : { companyInfo: [{ companyLogo: path }] },
+      );
+    const launch = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+    await start('Investor');
+    await press('Profile');
+    for (const editing of [false, true]) {
+      if (editing) await press('Edit profile');
+      await press('Investor Information');
+      await press('View Company logo');
+      expect(full()?.props.source.uri).toBe(appConfig.mediaUrl + path);
+      await press('Close image viewer');
+      expect(button('Open Company logo')).toBeDefined();
+    }
+    expect(launch).not.toHaveBeenCalled();
+  });
+});
+
 describe('Phase 6E.1 photo viewer', () => {
   const pt = (locationX: number, locationY = 250) => ({ locationX, locationY });
   type Finger = ReturnType<typeof pt>;
@@ -352,6 +533,23 @@ describe('Phase 6E.1 photo viewer', () => {
       { translateY: 0 },
       { scale: 2 },
     ]);
+  });
+  test('a pinch released at a displayed 100% refits before the next double tap', async () => {
+    await photo();
+    await act(async () => {
+      touch('Start', 10, [pt(100), pt(200)]);
+      touch('Move', 30, [pt(25), pt(275)]);
+      touch('Move', 60, [pt(100), pt(200.001)]);
+      touch('End', 90, [pt(100)], [pt(200.001)]);
+      touch('End', 110, [], [pt(100)]);
+    });
+    expect(contents()).toContain('100%');
+    expect(button('Zoom out').props.disabled).toBe(true);
+    await act(async () => {
+      tap(140, 500);
+      tap(140, 650);
+    });
+    expect(scale()).toBe(2.5);
   });
   test('pinching clamps to 1–5x, ignores coincident fingers and resets offsets', async () => {
     await photo();
@@ -4765,6 +4963,10 @@ describe('Phase 4A sign-in and verified registration', () => {
         ],
       });
       await press('Add a profile photo (optional)');
+      await press('Open profile photo');
+      expect(photoUris().filter(uri => uri === 'file:///profile.jpg')).toHaveLength(2);
+      expect(requests('POST', '/api/media/authorize')).toHaveLength(0);
+      await press('Close image viewer');
       expect(button('Remove photo')).toBeDefined();
       await press('I accept the Terms & Conditions');
       await press('Send registration code');

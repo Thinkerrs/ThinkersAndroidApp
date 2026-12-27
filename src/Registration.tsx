@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Image, Pressable, Text, View } from 'react-native';
+import { SelectedPhoto } from './ProfilePhoto';
+import { Pressable, Text, View } from 'react-native';
 import { areas } from './searchAreas';
 import { colors, roleCopy, Role } from './theme';
 import { choosePhoto } from './profileAssets';
@@ -201,11 +202,7 @@ export function Registration({ task, done }: Flow) {
       )}
       {photo && (
         <View style={s.row}>
-          <Image
-            source={{ uri: photo.uri }}
-            style={s.photo}
-            accessibilityLabel="Selected profile picture"
-          />
+          <SelectedPhoto key={photo.uri} uri={photo.uri} style={s.photo} />
           <Action
             label="Remove photo"
             disabled={busy}

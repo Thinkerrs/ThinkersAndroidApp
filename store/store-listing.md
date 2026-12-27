@@ -6,8 +6,8 @@
 | --- | --- |
 | App name | ThinkerSocial |
 | Android application ID | com.thinkersocial.mobile |
-| Version | 1.6.6 |
-| Version code | 22 |
+| Version | 1.6.7 |
+| Version code | 23 |
 | Minimum Android API | 24 |
 | Target Android API | 36 |
 | Suggested category | Social |
@@ -44,4 +44,4 @@ An account and an internet connection are required for community features.
 
 ## What's new
 
-Open a photo in a post or message, then pinch or double-tap to zoom. Drag to explore the image, or use the zoom buttons and Reset.
+Tap a photo on your profile or another member’s profile to see it full screen. Pinch or double-tap to zoom, then drag to explore. You can also preview your selected photo at signup and zoom in on company and entity logos.

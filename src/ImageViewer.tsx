@@ -78,6 +78,10 @@ export function ImageViewer({ uri, onError, onClose, fallback }: Props) {
   function end({ nativeEvent: e }: GestureResponderEvent) {
     // When a finger lifts after pinching, rebase the drag on the remaining one.
     last.current = touchFrame(e.touches, viewport.current);
+    // Pinch ratios can leave a fractional zoom even when the label reads
+    // 100%. Snap only on release so small movements still accumulate.
+    if (!e.touches.length && Math.round(current.current.scale * 100) === 100)
+      change(initialZoom);
     const first = down.current;
     down.current = undefined;
     const up = touchFrame(e.changedTouches, viewport.current);
