@@ -6,8 +6,8 @@
 | --- | --- |
 | App name | ThinkerSocial |
 | Android application ID | com.thinkersocial.mobile |
-| Version | 1.6.8 |
-| Version code | 24 |
+| Version | 1.6.9 |
+| Version code | 25 |
 | Minimum Android API | 24 |
 | Target Android API | 36 |
 | Suggested category | Social |
@@ -44,4 +44,4 @@ An account and an internet connection are required for community features.
 
 ## What's new
 
-Browse loaded photos, videos, Smalls and audio in full screen. Tap the arrows, swipe left or right, or swipe vertically for Smalls. Zoomed in? Drag to pan, then reset to resume swiping.
+Browse Photos in a three-column gallery and play Audios from a dedicated list. Tap View post to read the caption and join the conversation, then go back to continue browsing.

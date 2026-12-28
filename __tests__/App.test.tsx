@@ -268,6 +268,256 @@ const draft = () => field('Write a message');
 const sends = () => requests('POST', '/api/user/messages');
 const saves = () => requests('PATCH', '/api/profile');
 
+describe('Phase 6E.4 Photos and Audios', () => {
+  const open = 'Open shared Thinkers photo';
+  const next = 'Next media';
+  const first = { ...post, fullName: 'Asha', content: 'Hidden landscape' };
+  const last = {
+    ...first,
+    _id: 'island',
+    fullName: 'Ari',
+    content: 'Hidden island',
+    metadata: { media: { filename: 'island.jpg' } },
+  };
+  const track = {
+    ...first,
+    _id: 'voice',
+    contentType: 'audio',
+    fullName: 'Jai',
+    content: 'Hidden talk',
+    metadata: { media: { filename: 'talk.mp3' } },
+  };
+  const another = {
+    ...track,
+    _id: 'track2',
+    fullName: 'Rio',
+    metadata: { media: { filename: 'second.wav' } },
+  };
+  const enlarged = () =>
+    tree.root
+      .findAllByType(Image)
+      .find(n => n.props.accessibilityLabel === 'Enlarged photo')?.props.source
+      .uri;
+  const players = () =>
+    tree.root.findAll(n => !!n.props.controls && !!n.props.onProgress);
+  const targets = (label: string) =>
+    tree.root
+      .findAllByType(Pressable)
+      .filter(n => n.props.accessibilityLabel === label);
+  const page = (n: number, ...posts: unknown[]) =>
+    response({ posts, pagination: { page: n, hasNextPage: n === 1 } });
+  const single = (data: unknown) => response({ data, status: 'success' });
+  async function gallery(...posts: unknown[]) {
+    await start();
+    routes['GET /api/post'] = () => response({ posts });
+    await press('Open menu');
+    await press('◉Photos / Audios');
+  }
+  async function paged(load: Handler) {
+    await start();
+    routes['GET /api/post'] = (body, path) =>
+      path.includes('page=2') ? load(body, path) : page(1, first);
+    await press('Open menu');
+    await press('◉Photos / Audios');
+    await press(open);
+  }
+  test('renders only valid photo tiles and opens the post of the browsed image, then returns to Photos', async () => {
+    await gallery(first, track, last);
+    expect(targets(open)).toHaveLength(2);
+    expect(contents()).not.toMatch(/Hidden|Salute|Hate|Compliment|View post/);
+    await press(open);
+    expect(contents()).toContain('Asha');
+    await press(next);
+    expect(enlarged()).toContain('island.jpg');
+    expect(contents()).toContain('Ari');
+    expect(contents()).not.toContain('Hidden island');
+    expect(requests('GET', '/api/post/single')).toHaveLength(0);
+    routes['GET /api/post/single'] = () =>
+      single({ ...last, content: 'Updated island caption' });
+    await press('View post');
+    expect(requests('GET', '/api/post/single?post_id=island')).toHaveLength(1);
+    expect(contents()).toContain('Updated island caption');
+    expect(contents()).toContain('Salute');
+    await press('Go back');
+    expect(tree.root.findByType(RouteScroll).props.offsetKey).toBe(
+      'gallery/picture',
+    );
+    expect(targets(open)).toHaveLength(2);
+    expect(enlarged()).toBeUndefined();
+  });
+  test('ignores missing files, duplicates, other formats, external origins and traversal', async () => {
+    const invalid = [
+      'talk.mp3',
+      'book.pdf',
+      '../outside.jpg',
+      'https://example.org/unsafe.jpg',
+      'wrong.mp4',
+      '',
+    ];
+    await gallery(
+      first,
+      first,
+      ...invalid.map((filename, i) => ({
+        ...first,
+        _id: 'bad' + i,
+        metadata: { media: { filename } },
+      })),
+      { ...first, _id: 'absent', metadata: undefined },
+    );
+    expect(targets(open)).toHaveLength(1);
+    expect(photoUris()).toContain(appConfig.mediaUrl + '/uploads/photo.jpg');
+    await press(open);
+    expect(targets(next)).toHaveLength(0);
+  });
+  test('pull-to-refresh replaces a signed photo link for the same upload without reusing stale authorization', async () => {
+    const signed = (suffix: string) => ({
+      ...first,
+      metadata: { media: { filename: 'photo.jpg?mediaToken=' + suffix } },
+    });
+    await gallery(signed('earlier'));
+    expect(photoUris()).toContain(
+      appConfig.mediaUrl + '/uploads/photo.jpg?mediaToken=earlier',
+    );
+    routes['GET /api/post'] = () => response({ posts: [signed('renewed')] });
+    await act(async () => {
+      tree.root.findByType(RouteScroll).props.refreshControl.props.onRefresh();
+    });
+    expect(photoUris()).toContain(
+      appConfig.mediaUrl + '/uploads/photo.jpg?mediaToken=renewed',
+    );
+    expect(photoUris()).not.toContain(
+      appConfig.mediaUrl + '/uploads/photo.jpg?mediaToken=earlier',
+    );
+    await press(open);
+    expect(enlarged()).toContain('mediaToken=renewed');
+  });
+  test('credits the original on a Spread and uses the original post route', async () => {
+    await gallery({
+      ...first,
+      _id: 'copy',
+      original_user: {
+        original_user: {
+          post_id: 'source',
+          user_id: 'writer',
+          user_role: 'Investor',
+          fullName: 'Tara',
+        },
+      },
+    });
+    await press(open);
+    expect(contents()).toContain('Tara');
+    routes['GET /api/post/single'] = () =>
+      single({ ...first, _id: 'source', content: 'Original caption' });
+    await press('View post');
+    expect(requests('GET', '/api/post/single?post_id=source')).toHaveLength(1);
+    expect(contents()).toContain('Original caption');
+  });
+  test('only starts a player on audio selection, learns duration, and stops on close', async () => {
+    await gallery(first, track, another);
+    await press('Audios');
+    expect(targets(open)).toHaveLength(0);
+    expect(players()).toHaveLength(0);
+    expect(contents()).not.toMatch(/Hidden|Salute|2:13|talk.mp3/);
+    await press('Play audio by Jai');
+    expect(players()).toHaveLength(1);
+    expect(players()[0].props.paused).toBe(false);
+    await act(async () => {
+      players()[0].props.onLoad({ duration: 133.5 });
+    });
+    expect(contents(button('Play audio by Jai'))).toContain('2:13');
+    await press(next);
+    expect(players()).toHaveLength(1);
+    expect(players()[0].props.source.uri).toContain('second.wav');
+    expect(contents(button('Play audio by Rio'))).not.toContain('2:13');
+    await press('Close media viewer');
+    expect(players()).toHaveLength(0);
+    expect(contents(button('Play audio by Jai'))).toContain('2:13');
+  });
+  test('opens an audio post without downloading or starting the track in the list and restores Audios on Back', async () => {
+    await gallery(first, track, another);
+    await press('Audios');
+    routes['GET /api/post/single'] = () => single(another);
+    await press('View post by Rio');
+    expect(requests('GET', '/api/post/single?post_id=track2')).toHaveLength(1);
+    expect(contents()).toContain('Hidden talk');
+    await press('Go back');
+    expect(tree.root.findByType(RouteScroll).props.offsetKey).toBe(
+      'gallery/audio',
+    );
+    expect(button('Play audio by Rio')).toBeDefined();
+    expect(players()).toHaveLength(0);
+  });
+  test('leaving playback for the selected post never carries autoplay into post cards', async () => {
+    await gallery(track, another);
+    await press('Audios');
+    await press('Play audio by Jai');
+    await press(next);
+    routes['GET /api/post/single'] = () => single(another);
+    await press('View post');
+    expect(requests('GET', '/api/post/single?post_id=track2')).toHaveLength(1);
+    expect(targets('Close media viewer')).toHaveLength(0);
+    expect(players().some(node => node.props.paused === false)).toBe(false);
+  });
+  test.each([403, 404, 200])(
+    'never substitutes stale or unrelated content when View post is unavailable (status %i)',
+    async status => {
+      await gallery(first);
+      await press(open);
+      routes['GET /api/post/single'] = () =>
+        response({ status: 'success', data: last }, status);
+      await press('View post');
+      expect(contents()).not.toMatch(/Hidden|Salute/);
+      expect(enlarged()).toBeUndefined();
+      expect(button('Go back')).toBeDefined();
+    },
+  );
+  test('Next requests more exactly once and advances past duplicate and non-photo items', async () => {
+    const pending = delayed();
+    await paged(() => pending.promise);
+    const before = calls.length;
+    await press(next);
+    await press(next);
+    expect(calls).toHaveLength(before + 1);
+    expect(enlarged()).toContain('photo.jpg');
+    await act(async () => {
+      pending.resolve(page(2, first, track, last));
+    });
+    expect(enlarged()).toContain('island.jpg');
+    expect(contents()).toContain('2 of 2');
+    expect(button(next).props.disabled).toBe(true);
+    await press('Previous media');
+    expect(enlarged()).toContain('photo.jpg');
+  });
+  test('closing during pagination never reopens the viewer on a late result', async () => {
+    const pending = delayed();
+    await paged(() => pending.promise);
+    await press(next);
+    await press('Close image viewer');
+    await act(async () => {
+      pending.resolve(page(2, last));
+    });
+    expect(targets(open)).toHaveLength(2);
+    expect(enlarged()).toBeUndefined();
+  });
+  test('Next retries a failed page while keeping the current photo visible', async () => {
+    let attempt = 0;
+    await paged(() => (++attempt === 1 ? response({}, 503) : page(2, last)));
+    await press(next);
+    expect(contents()).toContain('Tap Next to retry');
+    expect(enlarged()).toContain('photo.jpg');
+    await press(next);
+    expect(enlarged()).toContain('island.jpg');
+    expect(attempt).toBe(2);
+  });
+  test('a private next page clears the visible image and its tiles', async () => {
+    await paged(() => response({}, 403));
+    await press(next);
+    expect(enlarged()).toBeUndefined();
+    expect(targets(open)).toHaveLength(0);
+    expect(contents()).toContain('This section is private.');
+  });
+});
+
 describe('Phase 6E.3 full-screen navigation', () => {
   const photo = 'Open shared Thinkers photo';
   const prev = 'Previous media',
@@ -4425,8 +4675,19 @@ describe('Phase 3B discovery', () => {
       contentType: 'video',
       videoDuration: 0,
     },
-    { _id: 'photo', content: 'A photograph', contentType: 'picture' },
-    { _id: 'sound', content: 'An audio file', contentType: 'audio' },
+    {
+      _id: 'photo',
+      content: 'A photograph',
+      contentType: 'picture',
+      metadata: { media: { filename: 'mountain.png' } },
+    },
+    {
+      _id: 'sound',
+      content: 'An audio file',
+      contentType: 'audio',
+      fullName: 'Noor',
+      metadata: { media: { filename: 'talk.mp3' } },
+    },
     {
       _id: 'blog',
       content: 'Read this blog',
@@ -4449,7 +4710,10 @@ describe('Phase 3B discovery', () => {
         '/api/post?user_id_actions=me&page=1&limit=10&' + query,
       );
       for (const row of mixed)
-        expect(contents().includes(row.content)).toBe(row.content === value);
+        expect(contents().includes(row.content)).toBe(
+          row.content === value &&
+            !['picture', 'audio'].includes(row.contentType),
+        );
     };
     await menu('▶Thinkers Video');
     check('At threshold', 'contentType=video');
@@ -4457,8 +4721,14 @@ describe('Phase 3B discovery', () => {
     check('Short clip', 'contentType=small');
     await menu('◉Photos / Audios');
     check('A photograph', 'contentType=picture');
+    expect(photoUris()).toContain(appConfig.mediaUrl + '/uploads/mountain.png');
+    expect(contents()).not.toContain('Noor');
     await press('Audios');
     check('An audio file', 'contentType=audio');
+    expect(button('Play audio by Noor')).toBeDefined();
+    expect(photoUris()).not.toContain(
+      appConfig.mediaUrl + '/uploads/mountain.png',
+    );
     await menu('▤Blogs / Articles');
     check('Read this blog', 'type=Blog');
     expect(button('Articles').props.disabled).toBe(true);
@@ -4970,6 +5240,17 @@ describe('Phase 3B continuation by section', () => {
               type: tab === 'Blogs' ? 'Blog' : 'Post',
               contentType,
               videoDuration,
+              fullName: first ? 'Kai' : 'Rina',
+              metadata:
+                contentType === 'picture' || contentType === 'audio'
+                  ? {
+                      media: {
+                        filename:
+                          (first ? 'latest' : 'earlier') +
+                          (contentType === 'picture' ? '.jpg' : '.mp3'),
+                      },
+                    }
+                  : undefined,
             },
           ],
           pagination: { page: first ? 1 : 2, hasNextPage: first },
@@ -4979,14 +5260,26 @@ describe('Phase 3B continuation by section', () => {
       await press(menu);
       await press(tab);
       await press('Load more posts');
-      expect(contents()).toContain('Earlier entry');
-      expect(contents()).toContain('Latest entry');
+      if (tab === 'Photos') {
+        expect(photoUris()).toEqual(
+          expect.arrayContaining(
+            ['latest.jpg', 'earlier.jpg'].map(
+              f => appConfig.mediaUrl + '/uploads/' + f,
+            ),
+          ),
+        );
+      } else if (tab === 'Audios') {
+        expect(button('Play audio by Kai')).toBeDefined();
+        expect(button('Play audio by Rina')).toBeDefined();
+      } else {
+        expect(contents()).toContain('Earlier entry');
+        expect(contents()).toContain('Latest entry');
+      }
+      if (tab === 'Photos' || tab === 'Audios')
+        expect(contents()).not.toMatch(/Earlier entry|Latest entry/);
       expect(contents()).not.toContain('Load more posts');
       expect(
-        requests(
-          'GET',
-          '/api/post?user_id_actions=me&page=2&limit=10&' + filter,
-        ),
+        requests('GET', '/api/post?user_id_actions=me&page=2&limit=10&' + filter),
       ).toHaveLength(1);
     },
   );

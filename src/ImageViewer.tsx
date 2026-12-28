@@ -11,6 +11,7 @@ const emptySize = { width: 0, height: 0 };
 type Tap = Point & { time: number };
 const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
 export type Browse = {
+  hasMore?: boolean;
   index: number;
   count: number;
   move: (delta: -1 | 1) => void;
@@ -131,7 +132,7 @@ export function ViewerShell({
                   'Next media',
                   '›',
                   () => browse.move(1),
-                  browse.index === browse.count - 1,
+                  browse.index === browse.count - 1 && !browse.hasMore,
                 )}
               </View>
             )}

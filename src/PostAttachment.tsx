@@ -47,11 +47,14 @@ function Problem({ access }: { access: Access }) {
     </View>
   );
 }
+type Playback = { autoPlay?: boolean; onDuration?: (seconds: number) => void };
 type Position = React.MutableRefObject<number>;
 function Player({
   access,
   audio,
   position,
+  autoPlay = false,
+  onDuration,
   fullscreen = false,
   suspended = false,
 }: {
@@ -60,9 +63,9 @@ function Player({
   position: Position;
   fullscreen?: boolean;
   suspended?: boolean;
-}) {
+} & Playback) {
   const player = useRef<VideoRef>(null);
-  const playing = useRef(false);
+  const playing = useRef(autoPlay);
   const { holder, check, visible } = usePlayerViewport();
   const mounted = visible && !suspended;
   React.useLayoutEffect(() => {
@@ -94,7 +97,8 @@ function Player({
           onProgress={event => {
             position.current = event.currentTime;
           }}
-          onLoad={() => {
+          onLoad={event => {
+            onDuration?.(event.duration);
             if (position.current > 0) player.current?.seek(position.current);
           }}
           onEnd={() => {
@@ -119,6 +123,8 @@ const titles = {
 };
 
 function MediaPane({
+  autoPlay,
+  onDuration,
   viewer,
   access,
   position,
@@ -126,7 +132,7 @@ function MediaPane({
   viewer: Viewer;
   access: Access;
   position: Position;
-}) {
+} & Playback) {
   const {
     item: { kind },
     browse,
@@ -169,6 +175,8 @@ function MediaPane({
       <Viewport.Provider value={null}>
         <Player
           fullscreen
+          autoPlay={autoPlay}
+          onDuration={onDuration}
           audio={kind === 'audio'}
           access={access}
           position={position}
@@ -205,10 +213,21 @@ function MediaPane({
   );
 }
 
-function AdjacentMedia({ token, viewer }: { token: string; viewer: Viewer }) {
+export function MediaSlide({
+  token,
+  viewer,
+  ...playback
+}: { token: string; viewer: Viewer } & Playback) {
   const access = useMediaAccess(token, viewer.item.path);
   const position = useRef(0);
-  return <MediaPane access={access} viewer={viewer} position={position} />;
+  return (
+    <MediaPane
+      access={access}
+      viewer={viewer}
+      position={position}
+      {...playback}
+    />
+  );
 }
 function DocumentLink({ access, file }: { access: Access; file: PostFile }) {
   const label =
@@ -312,7 +331,7 @@ function AuthorizedFile({ token, file, hint }: Props) {
           {viewer.original ? (
             <MediaPane viewer={viewer} access={access} position={position} />
           ) : (
-            <AdjacentMedia key={viewer.item.id} viewer={viewer} token={token} />
+            <MediaSlide key={viewer.item.id} viewer={viewer} token={token} />
           )}
         </ViewerShell>
       )}

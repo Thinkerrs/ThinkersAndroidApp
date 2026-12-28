@@ -1,3 +1,4 @@
+import { MediaLibrary, galleryEntries } from './src/MediaLibrary';
 import { MediaRows } from './src/MediaRows';
 import { WindowRows, useKeepRow } from './src/WindowRows';
 import { useWindowDimensions, Keyboard } from 'react-native';
@@ -3030,6 +3031,7 @@ function PostListScreen({
   listKey = title,
   delay = 0,
   kind = 'all',
+  library = false,
 }: ListProps & {
   title: string;
   subtitle?: string;
@@ -3039,6 +3041,7 @@ function PostListScreen({
   listKey?: string;
   delay?: number;
   kind?: string;
+  library?: boolean;
   load: (
     page: number,
   ) => Promise<{ posts: RemotePost[]; pagination?: PageInfo }>;
@@ -3062,8 +3065,13 @@ function PostListScreen({
   const posts = useVisiblePosts(request.data || []).filter(post =>
     matchesContent(post, kind),
   );
+  const entries = library
+    ? galleryEntries(posts.map(post => toPostCard(post, userId)))
+    : undefined;
   return (
     <RouteScroll
+      key={library ? kind : undefined}
+      offsetKey={library ? 'gallery/' + kind : undefined}
       contentContainerStyle={styles.screenPad}
       keyboardShouldPersistTaps="handled"
       refreshControl={
@@ -3080,29 +3088,39 @@ function PostListScreen({
         </>
       )}
 
-      <MediaRows
-        attachment={post => ({
-          file: post.metadata?.media,
-          hint: post.contentType,
-          small:
-            kind === 'small' ||
-            (typeof post.videoDuration === 'number' &&
-              matchesContent(post, 'small')),
-        })}
-        rows={posts}
-        rowKey={(post, index) => post._id || post.post_id || String(index)}
-        render={(post, index) => (
-          <PostCard
-            key={request.revision + '-' + (post._id || post.post_id || index)}
-            post={toPostCard(post, userId)}
-            token={token}
-            userId={userId}
-            onOpenProfile={onOpenProfile}
-          />
-        )}
-      />
+      {entries ? (
+        <MediaLibrary
+          key={kind}
+          items={entries}
+          token={token}
+          paging={request}
+          audio={kind === 'audio'}
+        />
+      ) : (
+        <MediaRows
+          attachment={post => ({
+            file: post.metadata?.media,
+            hint: post.contentType,
+            small:
+              kind === 'small' ||
+              (typeof post.videoDuration === 'number' &&
+                matchesContent(post, 'small')),
+          })}
+          rows={posts}
+          rowKey={(post, index) => post._id || post.post_id || String(index)}
+          render={(post, index) => (
+            <PostCard
+              key={request.revision + '-' + (post._id || post.post_id || index)}
+              post={toPostCard(post, userId)}
+              token={token}
+              userId={userId}
+              onOpenProfile={onOpenProfile}
+            />
+          )}
+        />
+      )}
       {request.data &&
-        !posts.length &&
+        !(entries || posts).length &&
         !request.loading &&
         !request.problem &&
         !request.hasMore && (
@@ -3463,6 +3481,7 @@ function DiscoveryScreen({
       {...props}
       title={tab}
       kind={kind}
+      library={section === 'media'}
       header={
         <>
           <Text style={styles.screenHeading}>{title}</Text>
