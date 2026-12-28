@@ -1,6 +1,6 @@
-# ThinkerSocial Android • Phase 6E.4
+# ThinkerSocial Android • Phase 6E.5
 
-**Ready for phone verification. Play submission remains blocked.** Build 25 is a non-debuggable verification APK on the production backend. The signing identity is the existing local verification key. Install over the matching Phase 6E.3 build to keep app data. Actions taken after signing in affect the live service.
+**Ready for phone verification. Play submission remains blocked.** Build 26 is a non-debuggable verification APK on the production backend. The signing identity is the existing local verification key. Install over the matching Phase 6E.4 build to keep app data. Actions taken after signing in affect the live service.
 
 ## Find the evidence
 

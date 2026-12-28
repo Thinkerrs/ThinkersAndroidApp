@@ -6,6 +6,7 @@ import React from 'react';
 import * as Keychain from 'react-native-keychain';
 import {
   Linking,
+  NativeModules,
   Image,
   Modal,
   AppState,
@@ -267,6 +268,318 @@ async function switchChat(who: string) {
 const draft = () => field('Write a message');
 const sends = () => requests('POST', '/api/user/messages');
 const saves = () => requests('PATCH', '/api/profile');
+
+describe('Phase 6E.5 Videos and Smalls', () => {
+  const open = 'Open video full screen';
+  const next = 'Next media';
+  const close = 'Close media viewer';
+  const first = {
+    ...post,
+    contentType: 'video',
+    videoDuration: 117,
+    metadata: { media: { filename: 'first.mp4' } },
+    fullName: 'Alex',
+    content: 'Hidden video caption',
+  };
+  const second = {
+    ...first,
+    _id: 'second',
+    fullName: 'Kim',
+    videoDuration: 829,
+    metadata: { media: { filename: 'second.mp4' } },
+  };
+  const brief = {
+    ...first,
+    _id: 'brief',
+    fullName: 'Maya',
+    videoDuration: 29,
+    metadata: { media: { filename: 'brief.mov' } },
+    content: 'Short caption',
+  };
+  const other = {
+    ...brief,
+    _id: 'other',
+    contentType: 'small',
+    fullName: 'Noor',
+    metadata: { media: { filename: 'other.mp4' } },
+  };
+  const demo = 'data:image/jpeg;base64,Zm9v';
+  const tiles = () =>
+    tree.root
+      .findAllByType(Pressable)
+      .filter(n => n.props.accessibilityLabel === open);
+  const players = () =>
+    tree.root.findAll(n => !!n.props.controls && !!n.props.onProgress);
+  const native = { preview: jest.fn(), cancel: jest.fn() };
+  const original = NativeModules.ThinkerVideoPreview;
+  beforeEach(() => {
+    native.preview.mockReset().mockResolvedValue(demo);
+    native.cancel.mockReset();
+    NativeModules.ThinkerVideoPreview = native;
+  });
+  afterEach(() => {
+    NativeModules.ThinkerVideoPreview = original;
+  });
+  const rows = () => tree.root.findByType(WindowRows).props;
+  async function visible(...indices: number[]) {
+    const ids = indices.map(index => rows().rowKey(rows().rows[index]));
+    await act(async () => {
+      rows().onVisibleKeys(ids);
+    });
+  }
+  async function enter(handler: Handler) {
+    await start();
+    routes['GET /api/post'] = handler;
+    await press('Open menu');
+    await press('▶Thinkers Video');
+  }
+  async function gallery(...posts: unknown[]) {
+    await enter(() => response({ posts }));
+  }
+  async function swipe(x: number, y: number) {
+    const gesture = tree.root.findByProps({ testID: 'playback-gestures' });
+    await act(async () => {
+      gesture.props.onTouchStart({
+        nativeEvent: { touches: [{ locationX: 170, locationY: 170 }] },
+      });
+      gesture.props.onTouchEnd({
+        nativeEvent: {
+          touches: [],
+          changedTouches: [{ locationX: 170 + x, locationY: 170 + y }],
+        },
+      });
+    });
+  }
+  test('uses single landscape rows and two-column portrait rows with no captions, post actions or players', async () => {
+    await gallery(first, second, brief, other, { ...brief, _id: 'odd' });
+    expect(rows().rows.map((r: unknown[]) => r.length)).toEqual([1, 1]);
+    expect(tiles().map(n => n.props.accessibilityHint)).toEqual([
+      'Video by Alex, 1:57',
+      'Video by Kim, 13:49',
+    ]);
+    expect(contents()).not.toMatch(
+      /Hidden video|Short caption|Salute|Hate|Compliment|Spread|View post/,
+    );
+    expect(players()).toHaveLength(0);
+    await press('Smalls');
+    expect(rows().rows.map((r: unknown[]) => r.length)).toEqual([2, 1]);
+    expect(tiles()[0].props.accessibilityHint).toBe('Small by Maya, 0:29');
+    expect(players()).toHaveLength(0);
+    expect(contents()).not.toMatch(/Short caption|Hidden video|Salute/);
+  });
+  test('a loaded clip updates only its own badge and matches native player rounding', async () => {
+    await gallery(brief, other);
+    await press('Smalls');
+    await press(open);
+    await act(async () => {
+      players()[0].props.onLoad({ duration: 9.98 });
+    });
+    await press(close);
+    expect(tiles()[0].props.accessibilityHint).toBe('Small by Maya, 0:10');
+    expect(tiles()[1].props.accessibilityHint).toBe('Small by Noor, 0:29');
+  });
+  test('filters duplicate, missing, non-video, off-site and traversal assets', async () => {
+    await gallery(
+      first,
+      first,
+      { ...first, _id: 'empty', metadata: undefined },
+      ...[
+        'file.pdf',
+        'song.m4a',
+        'still.png',
+        'https://example.net/clip.mp4',
+        '../bad.mp4',
+      ].map((filename, i) => ({
+        ...first,
+        _id: 'wrong' + i,
+        metadata: { media: { filename } },
+      })),
+    );
+    expect(tiles()).toHaveLength(1);
+    await press(open);
+    expect(players()[0].props.source.uri).toBe(
+      appConfig.mediaUrl + '/uploads/first.mp4',
+    );
+  });
+  test('fetches previews for visible rows only, drops stale results and never loads a second player', async () => {
+    let finish!: (image: string) => void;
+    native.preview.mockImplementationOnce(
+      () =>
+        new Promise<string>(resolve => {
+          finish = resolve;
+        }),
+    );
+    await gallery(first, second);
+    expect(native.preview).not.toHaveBeenCalled();
+    await visible(0);
+    expect(native.preview).toHaveBeenCalledTimes(1);
+    expect(native.preview.mock.calls[0][1]).toBe(
+      appConfig.mediaUrl + '/uploads/first.mp4',
+    );
+    await visible(1);
+    expect(native.cancel).toHaveBeenCalledWith(native.preview.mock.calls[0][0]);
+    await act(async () => {
+      finish('data:image/jpeg;base64,b2xk');
+    });
+    expect(photoUris()).toContain(demo);
+    expect(photoUris()).not.toContain('data:image/jpeg;base64,b2xk');
+    await press(open);
+    await visible(0, 1);
+    expect(native.preview).toHaveBeenCalledTimes(2);
+    expect(players()).toHaveLength(1);
+  });
+  test('a missing decoder, a bounded fallback and an error still allow playback', async () => {
+    native.preview
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error('sample limit'));
+    await gallery(first, second, brief);
+    await visible(0, 1);
+    expect(tiles()).toHaveLength(2);
+    await press(open);
+    expect(players()[0].props.paused).toBe(false);
+    await press(close);
+    NativeModules.ThinkerVideoPreview = undefined;
+    await press('Smalls');
+    await visible(0);
+    await press(open);
+    expect(players()[0].props.source.uri).toContain('brief.mov');
+  });
+  test('renews an expired poster URL once and passes the authorized link into playback', async () => {
+    native.preview.mockRejectedValueOnce({ code: 'ACCESS' });
+    routes['POST /api/media/authorize'] = () =>
+      response({ url: '/uploads/first.mp4?mediaToken=fresh' });
+    await gallery({
+      ...first,
+      metadata: { media: { filename: 'first.mp4?mediaToken=old' } },
+    });
+    await visible(0);
+    expect(requests('POST', '/api/media/authorize').map(c => c.body)).toEqual([
+      { path: '/uploads/first.mp4' },
+    ]);
+    expect(native.preview).toHaveBeenCalledTimes(2);
+    expect(photoUris()).toContain(demo);
+    await press(open);
+    expect(players()[0].props.source.uri).toContain(
+      'first.mp4?mediaToken=fresh',
+    );
+    expect(contents()).not.toMatch(/mediaToken|first.mp4/);
+  });
+  test('a delayed preview cannot populate a different tab', async () => {
+    let finish!: (image: string) => void;
+    native.preview.mockImplementationOnce(
+      () =>
+        new Promise<string>(resolve => {
+          finish = resolve;
+        }),
+    );
+    await gallery(first, brief);
+    await visible(0);
+    await press('Smalls');
+    await act(async () => {
+      finish(demo);
+    });
+    expect(photoUris()).not.toContain(demo);
+    expect(tiles()).toHaveLength(1);
+    expect(contents()).toContain('Maya');
+  });
+  test('Videos respond only to horizontal gestures, respect boundaries and stop on Close', async () => {
+    await gallery(first, brief, second);
+    await press(open);
+    expect(button('Previous media').props.disabled).toBe(true);
+    await swipe(0, -125);
+    expect(contents()).toContain('1 of 2');
+    await swipe(-120, 2);
+    expect(players()).toHaveLength(1);
+    expect(players()[0].props.source.uri).toContain('second.mp4');
+    expect(players()[0].props.paused).toBe(false);
+    expect(button(next).props.disabled).toBe(true);
+    await swipe(120, 0);
+    expect(players()[0].props.source.uri).toContain('first.mp4');
+    await press(close);
+    expect(players()).toHaveLength(0);
+  });
+  test.each(['Videos', 'Smalls'])(
+    'opens the exact selected %s post and restores its gallery',
+    async tab => {
+      await gallery(first, brief, second, other);
+      await press(tab);
+      const item = tab === 'Videos' ? second : other;
+      routes['GET /api/post/single'] = () =>
+        response({
+          status: 'success',
+          data: { ...item, content: 'Live selected caption' },
+        });
+      await act(async () => {
+        tiles()[1].props.onPress();
+      });
+      expect(players()[0].props.source.uri).toContain(
+        item.metadata.media.filename,
+      );
+      expect(contents()).toContain('2 of 2');
+      await press('View post');
+      expect(
+        requests('GET', '/api/post/single?post_id=' + item._id),
+      ).toHaveLength(1);
+      expect(contents()).toContain('Live selected caption');
+      expect(contents()).toContain('Salute');
+      expect(players().some(p => p.props.paused === false)).toBe(false);
+      await press('Go back');
+      expect(tree.root.findByType(RouteScroll).props.offsetKey).toBe(
+        'gallery/' + (tab === 'Videos' ? 'video' : 'small'),
+      );
+      expect(tiles()).toHaveLength(2);
+      expect(players()).toHaveLength(0);
+    },
+  );
+  test.each(['Videos', 'Smalls'])(
+    'pages within %s without mixing long and short playback',
+    async tab => {
+      const short = tab === 'Smalls';
+      await enter((_, path) => {
+        const later = path.includes('page=2');
+        return response({
+          posts: later ? [first, brief, second, other] : [first, brief],
+          pagination: { page: later ? 2 : 1, hasNextPage: !later },
+        });
+      });
+      await press(tab);
+      await press(open);
+      if (short) await swipe(1, -125);
+      else await swipe(-125, 2);
+      expect(players()).toHaveLength(1);
+      expect(players()[0].props.source.uri).toContain(
+        short ? 'other.mp4' : 'second.mp4',
+      );
+      expect(contents()).toContain('2 of 2');
+      expect(button(next).props.disabled).toBe(true);
+      expect(
+        requests(
+          'GET',
+          '/api/post?user_id_actions=me&page=2&limit=10&contentType=' +
+            (short ? 'small' : 'video'),
+        ),
+      ).toHaveLength(1);
+    },
+  );
+  test('a forbidden next page stops the player and clears thumbnails', async () => {
+    await enter((_, path) =>
+      path.includes('page=2')
+        ? response({}, 403)
+        : response({
+            posts: [first],
+            pagination: { page: 1, hasNextPage: true },
+          }),
+    );
+    await visible(0);
+    expect(photoUris()).toContain(demo);
+    await press(open);
+    await press(next);
+    expect(players()).toHaveLength(0);
+    expect(tiles()).toHaveLength(0);
+    expect(photoUris()).not.toContain(demo);
+    expect(contents()).toContain('This section is private.');
+  });
+});
 
 describe('Phase 6E.4 Photos and Audios', () => {
   const open = 'Open shared Thinkers photo';
@@ -4660,18 +4973,21 @@ describe('Phase 3B discovery', () => {
     {
       _id: 'long',
       content: 'At threshold',
+      metadata: { media: { filename: 'movie.mp4' } },
       contentType: 'video',
       videoDuration: 117,
     },
     {
       _id: 'short',
       content: 'Short clip',
+      metadata: { media: { filename: 'clip.mp4' } },
       contentType: 'video',
       videoDuration: 116.99,
     },
     {
       _id: 'zero',
       content: 'No duration',
+      metadata: { media: { filename: 'zero.mp4' } },
       contentType: 'video',
       videoDuration: 0,
     },
@@ -4712,13 +5028,17 @@ describe('Phase 3B discovery', () => {
       for (const row of mixed)
         expect(contents().includes(row.content)).toBe(
           row.content === value &&
-            !['picture', 'audio'].includes(row.contentType),
+            !['picture', 'audio', 'video'].includes(row.contentType),
         );
     };
     await menu('▶Thinkers Video');
     check('At threshold', 'contentType=video');
+    expect(contents()).toContain('1:57');
+    expect(contents()).not.toContain('1:56');
     await press('Smalls');
     check('Short clip', 'contentType=small');
+    expect(contents()).toContain('1:56');
+    expect(contents()).not.toContain('1:57');
     await menu('◉Photos / Audios');
     check('A photograph', 'contentType=picture');
     expect(photoUris()).toContain(appConfig.mediaUrl + '/uploads/mountain.png');
@@ -5242,12 +5562,12 @@ describe('Phase 3B continuation by section', () => {
               videoDuration,
               fullName: first ? 'Kai' : 'Rina',
               metadata:
-                contentType === 'picture' || contentType === 'audio'
+                ['picture', 'audio', 'video'].includes(contentType)
                   ? {
                       media: {
                         filename:
                           (first ? 'latest' : 'earlier') +
-                          (contentType === 'picture' ? '.jpg' : '.mp3'),
+                          (contentType === 'picture' ? '.jpg' : contentType === 'video' ? '.mp4' : '.mp3'),
                       },
                     }
                   : undefined,
@@ -5271,11 +5591,18 @@ describe('Phase 3B continuation by section', () => {
       } else if (tab === 'Audios') {
         expect(button('Play audio by Kai')).toBeDefined();
         expect(button('Play audio by Rina')).toBeDefined();
+      } else if (tab === 'Videos' || tab === 'Smalls') {
+        const tiles = tree.root.findAllByType(Pressable).filter(n =>
+          n.props.accessibilityLabel === 'Open video full screen',
+        );
+        expect(tiles).toHaveLength(2);
+        expect(tiles[0].props.accessibilityHint).toContain('Kai');
+        expect(tiles[1].props.accessibilityHint).toContain('Rina');
       } else {
         expect(contents()).toContain('Earlier entry');
         expect(contents()).toContain('Latest entry');
       }
-      if (tab === 'Photos' || tab === 'Audios')
+      if (tab !== 'Blogs')
         expect(contents()).not.toMatch(/Earlier entry|Latest entry/);
       expect(contents()).not.toContain('Load more posts');
       expect(

@@ -1,15 +1,15 @@
 {
   "id": "com.thinkersocial.mobile",
   "name": "ThinkerSocial",
-  "version": "1.6.9",
-  "versionCode": 25,
+  "version": "1.6.10",
+  "versionCode": 26,
   "minApi": 24,
   "targetApi": 36,
-  "baseCommit": "4a6e3972b79ad09723df3e4282dcbefd04fcf738",
+  "baseCommit": "c1aa14bf8e66c8b95e2114347cce21be7d93c926",
   "variant": "verification",
   "productionApi": "https://api.thinkersocial.com",
-  "apk": "ThinkerSocial-Phase6E4-1.6.9-build25-Production.apk",
-  "sizeBytes": 60741099,
-  "sha256": "E996A537606799625F410A6F1389713B2B6638A39607A54CBF637CEC394410DD",
+  "apk": "ThinkerSocial-Phase6E5-1.6.10-build26-Production.apk",
+  "sizeBytes": 60746087,
+  "sha256": "8C4C10CA7B914B6A1122F949D757D41994B4891CABEF11628E5B0E0F3CEC5704",
   "signerSha256": "fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c"
 }

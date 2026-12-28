@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   Image,
   Pressable,
   StyleSheet,
@@ -16,10 +17,12 @@ import type { MediaViewer, PostFile } from './MediaRows';
 import { MediaSlide } from './PostAttachment';
 import { colors } from './theme';
 import type { Role } from './theme';
+import { VideoTile } from './VideoTile';
 import { WindowRows } from './WindowRows';
 
 type Entry = MediaViewer['item'] & {
   postId: string;
+  duration?: number;
   name: string;
   role: Role;
   time: string;
@@ -35,25 +38,37 @@ type Card = {
   time: string;
   media?: PostFile;
   contentType?: string;
+  videoDuration?: number;
 };
 
-export function galleryEntries(cards: Card[]): Entry[] {
+export function galleryEntries(cards: Card[], kind: string): Entry[] {
   return cards.flatMap(card => {
     const file = card.media;
-    const hint = card.contentType;
+    // matchesContent has already split legacy video posts by duration.
+    // Explicit Smalls and short video records share the video file format.
+    const video = kind === 'small' || kind === 'video';
     if (
       !file?.filename ||
       !card.postId ||
-      (hint !== 'picture' && hint !== 'audio')
+      (!video && kind !== 'picture' && kind !== 'audio')
     )
       return [];
     const canonical = localPath(file.filename);
-    if (!canonical || fileKind(file, hint) !== hint) return [];
+    const expected = video ? 'video' : kind;
+    if (!canonical || fileKind(file, expected) !== expected) return [];
+    const seconds = card.videoDuration;
     return [
       {
         id: JSON.stringify([card.postId, canonical]),
         path: file.filename,
-        kind: hint,
+        kind,
+        duration:
+          video &&
+          typeof seconds === 'number' &&
+          Number.isFinite(seconds) &&
+          seconds > 0
+            ? seconds
+            : undefined,
         postId: card.originalPostId || card.postId,
         name: card.originalPostId
           ? card.originalName || 'Thinkers member'
@@ -170,12 +185,12 @@ export function MediaLibrary({
   items,
   token,
   paging,
-  audio,
+  kind,
 }: {
   items: Entry[];
   token: string;
   paging: Paging;
-  audio: boolean;
+  kind: string;
 }) {
   const { go } = useInboxState();
   const { width } = useWindowDimensions();
@@ -184,7 +199,26 @@ export function MediaLibrary({
   const [lengths, setLengths] = useState<Record<string, number>>({});
   const index = items.findIndex(row => row.id === selected?.id);
   const current = items[index];
-  const columns = audio ? 1 : 3;
+  const audio = kind === 'audio';
+  const small = kind === 'small';
+  const video = kind === 'video' || small;
+  const columns = kind === 'picture' ? 3 : small ? 2 : 1;
+  const [visible, setVisible] = useState<string[]>([]);
+  const [active, setActive] = useState(AppState.currentState !== 'background');
+  useEffect(() => {
+    if (!video) return;
+    const sub = AppState.addEventListener('change', state =>
+      setActive(state === 'active'),
+    );
+    return () => sub.remove();
+  }, [video]);
+  const estimate = audio
+    ? 90
+    : small
+    ? ((width - 44) / 2) * (14 / 9) + 8
+    : video
+    ? ((width - 36) * 9) / 16 + 12
+    : Math.round((width - 36) / 3) + 2;
   const rows: Entry[][] = [];
   for (let i = 0; i < items.length; i += columns)
     rows.push(items.slice(i, i + columns));
@@ -242,9 +276,34 @@ export function MediaLibrary({
       <WindowRows
         rows={rows}
         rowKey={group => group[0].id}
-        initial={7}
-        estimate={audio ? 90 : Math.round((width - 36) / 3) + 2}
+        initial={video ? 4 : 7}
+        onVisibleKeys={video ? setVisible : undefined}
+        estimate={estimate}
         render={group => {
+          if (video) {
+            const show = active && !current && visible.includes(group[0].id);
+            return (
+              <View style={[s.gridRow, small ? s.smallRow : s.videoRow]}>
+                {group.map(item => {
+                  const seconds = lengths[item.id] ?? item.duration;
+                  return (
+                    <VideoTile
+                      key={paging.revision + '-' + item.id}
+                      path={item.path}
+                      token={token}
+                      name={item.name}
+                      role={item.role}
+                      small={small}
+                      visible={show}
+                      duration={seconds ? duration(seconds) : undefined}
+                      open={uri => select({ id: item.id, uri })}
+                    />
+                  );
+                })}
+                {small && group.length === 1 && <View style={s.spacer} />}
+              </View>
+            );
+          }
           if (audio) {
             const item = group[0];
             return (
@@ -289,7 +348,7 @@ export function MediaLibrary({
       />
       {current && (
         <ViewerShell
-          title={audio ? 'Audio' : 'Photo'}
+          title={small ? 'Smalls' : video ? 'Video' : audio ? 'Audio' : 'Photo'}
           onClose={close}
           browse={browse}
         >
@@ -304,10 +363,15 @@ export function MediaLibrary({
               browse,
               close,
             }}
-            autoPlay={audio}
+            autoPlay={audio || video}
             onDuration={seconds => {
-              if (audio && Number.isFinite(seconds) && seconds > 0)
-                setLengths(prev => ({ ...prev, [current.id]: seconds }));
+              if ((audio || video) && Number.isFinite(seconds) && seconds > 0)
+                setLengths(prev => ({
+                  ...prev,
+                  [current.id]: video
+                    ? Math.max(1, Math.round(seconds))
+                    : seconds,
+                }));
             }}
           />
           {waiting && (
@@ -322,7 +386,11 @@ export function MediaLibrary({
             </Text>
           )}
           <View style={s.bar}>
-            <Credit item={current} length={lengths[current.id]} dark />
+            <Credit
+              item={current}
+              length={lengths[current.id] ?? current.duration}
+              dark
+            />
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="View post"
@@ -338,6 +406,8 @@ export function MediaLibrary({
   );
 }
 const s = StyleSheet.create({
+  smallRow: { gap: 8, marginBottom: 8 },
+  videoRow: { marginBottom: 12 },
   gridRow: { flexDirection: 'row', gap: 4, marginBottom: 4 },
   spacer: { flex: 1 },
   tile: {

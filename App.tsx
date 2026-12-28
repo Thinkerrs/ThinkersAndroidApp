@@ -3066,7 +3066,13 @@ function PostListScreen({
     matchesContent(post, kind),
   );
   const entries = library
-    ? galleryEntries(posts.map(post => toPostCard(post, userId)))
+    ? galleryEntries(
+        posts.map(post => ({
+          ...toPostCard(post, userId),
+          videoDuration: post.videoDuration,
+        })),
+        kind,
+      )
     : undefined;
   return (
     <RouteScroll
@@ -3094,7 +3100,7 @@ function PostListScreen({
           items={entries}
           token={token}
           paging={request}
-          audio={kind === 'audio'}
+          kind={kind}
         />
       ) : (
         <MediaRows
@@ -3481,7 +3487,7 @@ function DiscoveryScreen({
       {...props}
       title={tab}
       kind={kind}
-      library={section === 'media'}
+      library={section === 'media' || section === 'video'}
       header={
         <>
           <Text style={styles.screenHeading}>{title}</Text>
